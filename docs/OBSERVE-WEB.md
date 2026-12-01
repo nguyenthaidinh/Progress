@@ -9,6 +9,7 @@ Trang Quan sát trong tài liệu này là công cụ phụ ở `/observe/`, kh�
 1. Chọn **Xem hoạt động AI** trên trang chủ web. Bạn cũng có thể mở thẳng `/vi/observe/` trên web tiếng Việt hoặc `/observe/` trên bản local.
 2. Dùng **Chọn thư mục Codex** cho `.codex/sessions` và **Chọn thư mục Claude** cho `.claude/projects`. Bạn có thể chọn một hoặc cả hai. Trình duyệt chỉ được yêu cầu quyền đọc. Chrome/Edge desktop qua HTTPS hoặc localhost là phạm vi hỗ trợ đầu tiên.
    Bấm **Sao chép và chọn** để sao chép đường dẫn mặc định và mở hộp chọn. Dán vào thanh địa chỉ trên Windows. Trên Mac, nhấn **⌘⇧G** trong hộp chọn rồi dán. Nếu nhật ký nằm ở nơi khác, dùng nút chọn thư mục thông thường để giữ nội dung clipboard.
+   Nếu chưa biết nơi lưu, mở **Tìm thư mục từ cuộc chat Codex** và dán đường dẫn lấy bằng **Copy conversation path** trong một cuộc chat local. Trang chỉ dùng văn bản đó để gợi ý thư mục, rồi để bạn xác nhận quyền đọc.
 3. Nếu trình duyệt không hỗ trợ nhớ thư mục, dùng **Xem thư mục một lần** hoặc **Nhập file nhật ký** để chọn các file `.jsonl`. Đây là bản chụp được đọc tại máy. Chọn lại thư mục hoặc file để cập nhật.
 4. Xem các phiên, token và ngữ cảnh nếu có dữ liệu. Bấm **Văn phòng 3D** để mở cảnh với các phiên đã chọn; mặc định dùng danh sách để tiết kiệm tài nguyên. Đóng 3D sẽ hủy iframe và giải phóng cảnh.
 5. LioOps lưu tham chiếu đến từng thư mục trong trình duyệt. Trang chủ tự mở trang quan sát khi bạn quay lại bằng cùng hồ sơ trình duyệt. Nếu cần cấp lại quyền, bấm **Cho phép đọc lại thư mục** ở nguồn tương ứng.

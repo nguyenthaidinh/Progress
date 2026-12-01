@@ -5,6 +5,7 @@ import en from '@/i18n/locales/en/observer.js';
 import vi from '@/i18n/locales/vi/observer.js';
 import { contextBudget } from '@/shared/token-budget.js';
 import { OBSERVATION_LIMITS, logFileAllowed } from '@/shared/observation.js';
+import { codexLogFolder } from '@/shared/codex-log-path.js';
 import { loadObserverFolders, OBSERVER_SLOTS, saveObserverFolder, type ObserverFolder, type ObserverSlot } from '@/shared/observer-folder-store';
 
 type Message = { role: string; text: string; at: number | null };
@@ -98,6 +99,7 @@ export default function ObserverApp({ language }: { language: string }) {
   const [busy, setBusy] = useState(false), [feedback, setFeedback] = useState(''), [storageNote, setStorageNote] = useState('');
   const [folders, setFolders] = useState<FolderSources>({}), [importedCount, setImportedCount] = useState<number | null>(null);
   const [pathFeedback, setPathFeedback] = useState<{ slot: ObserverSlot; text: string } | null>(null);
+  const [codexPath, setCodexPath] = useState('');
   const [restored, setRestored] = useState(false);
   const [limited, setLimited] = useState(false), [issues, setIssues] = useState(false), [office, setOffice] = useState(false);
   const canPick = useSyncExternalStore(subscribeCapabilities, supportsPicker, () => false), secure = useSyncExternalStore(subscribeCapabilities, secureContext, () => true);
@@ -366,6 +368,7 @@ export default function ObserverApp({ language }: { language: string }) {
   }
 
   const labels = { codex: 'Codex', claude: 'Claude', legacy: copy.previousFolder };
+  const codexFolderHint = codexLogFolder(codexPath);
   const statuses = { ready: copy.auto, permission: copy.denied, missing: copy.missing, failed: copy.failed };
   const visible = snapshot?.sessions.filter(s => `${s.name} ${s.project} ${s.provider} ${s.model}`.toLowerCase().includes(query.toLowerCase())) || [];
   const session = snapshot?.sessions.find(s => s.id === selected), budget = session ? contextBudget({ ctx: session.contextUsed, ctxMax: session.contextMax }) : null;
@@ -379,15 +382,25 @@ export default function ObserverApp({ language }: { language: string }) {
           const folder = folders[slot];
           if (slot === 'legacy' && !folder) return null;
           const relativePath = slot === 'legacy' ? '' : copy.folderPaths[slot];
-          const path = platform === 'windows' ? '%USERPROFILE%\\' + relativePath.replaceAll('/', '\\') : '~/' + relativePath;
+          const defaultPath = platform === 'windows' ? '%USERPROFILE%\\' + relativePath.replaceAll('/', '\\') : '~/' + relativePath;
+          const detectedPath = slot === 'codex' ? codexFolderHint : null;
+          const path = detectedPath || defaultPath;
           const showPath = slot !== 'legacy' && needsFolderPath(folder);
           const canCopyAndPick = showPath && canPick && secure;
           return <div className="ob-folder" key={slot} role="group" aria-label={labels[slot]}>
             <b translate={slot === 'legacy' ? undefined : 'no'}>{labels[slot]}</b>
             {folder && <small><span translate="no">{folder.handle.name}</span> · {folder.remembered ? copy.remembered : copy.thisVisit}</small>}
             {folder && folder.status !== 'ready' && <small role="status">{statuses[folder.status]}</small>}
+            {slot === 'codex' && showPath && <details className="ob-path-troubleshoot">
+              <summary>{copy.codexPathTitle}</summary>
+              <p>{copy.codexPathHelp[platform]}</p>
+              <input className="ob-path-value ob-codex-transcript-path" aria-label={copy.codexPathInput} translate="no"
+                value={codexPath} placeholder={copy.codexPathInput} autoComplete="off" spellCheck={false} maxLength={4096}
+                onChange={event => { setCodexPath(event.target.value); setPathFeedback(null); }} />
+              {codexPath.trim() && <small role="status">{detectedPath ? copy.codexPathFound : copy.codexPathInvalid}</small>}
+            </details>}
             {showPath && <div className="ob-path">
-              <input className="ob-path-value" aria-label={`${copy.defaultPath} ${labels[slot]}`} translate="no" readOnly value={path}
+              <input className="ob-path-value" aria-label={`${detectedPath ? copy.codexFoundFolder : copy.defaultPath} ${labels[slot]}`} translate="no" readOnly value={path}
                 ref={field => { pathInputs.current[slot] = field; }} onFocus={event => event.currentTarget.select()} />
               <button type="button" disabled={controlsBusy} onClick={() => void copyFolderPath(slot, path)}>{copy.copyPath}</button>
             </div>}

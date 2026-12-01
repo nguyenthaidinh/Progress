@@ -4,6 +4,16 @@ export default {
   folderPaths: { codex: '.codex/sessions', claude: '.claude/projects' },
   defaultPath: 'Đường dẫn mặc định cho', copyPath: 'Sao chép đường dẫn', pathCopied: 'Đã sao chép đường dẫn.',
   copyAndPick: 'Sao chép và chọn', openAfterCopy: 'Đã sao chép. Bấm Chọn thư mục rồi dán đường dẫn.',
+  codexPathTitle: 'Tìm thư mục từ cuộc chat Codex',
+  codexPathHelp: {
+    windows: 'Mở một cuộc chat local trong ứng dụng Codex, nhấn Ctrl+Alt+Shift+C, rồi dán bên dưới. Nếu phím tắt không hoạt động, tìm lệnh Copy conversation path trong Codex.',
+    mac: 'Mở một cuộc chat local trong ứng dụng Codex, nhấn ⌘⌥⇧C, rồi dán bên dưới.',
+    other: 'Nếu ứng dụng Codex có lệnh Copy conversation path, dùng lệnh đó trong một cuộc chat local rồi dán bên dưới.',
+  },
+  codexPathInput: 'Dán đường dẫn cuộc chat',
+  codexPathFound: 'Đã nhận diện thư mục. Bấm Sao chép và chọn để dùng đường dẫn này.',
+  codexFoundFolder: 'Thư mục nhật ký tìm được cho',
+  codexPathInvalid: 'Hãy dán đường dẫn tới file rollout .jsonl do Codex sao chép.',
   pathCopyFallback: 'Đường dẫn đã được bôi đen. Nhấn Ctrl+C hoặc ⌘C để sao chép.',
   pathHelp: {
     windows: 'Bấm Sao chép và chọn. Trong hộp chọn, dán đường dẫn vào thanh địa chỉ, nhấn Enter rồi xác nhận.',

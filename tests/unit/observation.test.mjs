@@ -2,11 +2,25 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseObservation, observationSnapshot, validateObservationSnapshot, readObservationFile, logFileAllowed, OBSERVATION_LIMITS } from '../../src/shared/observation.js';
 import { contextBudget } from '../../src/shared/token-budget.js';
+import { codexLogFolder } from '../../src/shared/codex-log-path.js';
 const now = Date.parse('2026-11-03T04:00:00Z'), timestamp = new Date(now).toISOString();
 const jsonl = (...records) => records.map(r => JSON.stringify({ timestamp, ...r })).join('\n') + '\n';
 const meta = { type: 'session_meta', payload: { id: 'session-a', cwd: 'F:\\Projects\\shop' } };
 const prompt = { type: 'event_msg', payload: { type: 'user_message', message: 'Check the tests' } };
 const usage = { type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: { input_tokens: 80000, output_tokens: 2000 }, last_token_usage: { total_tokens: 20000 }, model_context_window: 100000 } } };
+
+test('Codex chat paths identify custom log folders without opening files', () => {
+  assert.equal(codexLogFolder(String.raw`"D:\My AI\sessions\2026\12\01\rollout-example.jsonl"`), String.raw`D:\My AI\sessions`);
+  assert.equal(codexLogFolder('/Users/me/state/archived_sessions/rollout-example.jsonl'), '/Users/me/state/archived_sessions');
+  assert.equal(codexLogFolder(String.raw`\\wsl.localhost\Ubuntu\home\me\.codex\sessions\rollout-example.jsonl`),
+    String.raw`\\wsl.localhost\Ubuntu\home\me\.codex\sessions`);
+  assert.equal(codexLogFolder('/custom/wrapped/rollout.jsonl'), '/custom/wrapped');
+  for (const invalid of [
+    'codex://threads/123', 'https://example.com/sessions/rollout-example.jsonl', 'sessions/rollout-example.jsonl',
+    String.raw`\\remote\share\sessions\rollout-example.jsonl`, '/home/me/.codex/auth.json',
+    '/home/me/.codex/sessions/../rollout-example.jsonl', '/rollout.jsonl',
+  ]) assert.equal(codexLogFolder(invalid), null, invalid);
+});
 
 test('Codex observations separate context from account allowance and have no execution capabilities', () => {
   const s = parseObservation(jsonl(meta, prompt, usage), { sampledAt: now });

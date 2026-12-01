@@ -65,6 +65,17 @@ test('folder cards copy the default Windows path and support manual copy if bloc
     field.value.slice(field.selectionStart ?? 0, field.selectionEnd ?? 0))).toBe(String.raw`%USERPROFILE%\.claude\projects`);
   expect(await page.evaluate(() => sessionStorage.getItem('fixture-picker'))).toBeNull();
   expect(await page.locator('.ob-app').evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
+
+  await codex.getByText('Tìm thư mục từ cuộc chat Codex', { exact: true }).click();
+  const transcript = codex.getByRole('textbox', { name: 'Dán đường dẫn cuộc chat' });
+  await transcript.fill('codex://threads/example');
+  await expect(codex.getByText('Hãy dán đường dẫn tới file rollout .jsonl do Codex sao chép.')).toBeVisible();
+  await transcript.fill(String.raw`D:\AI data\sessions\2026\12\01\rollout-example.jsonl`);
+  await expect(codex.getByRole('textbox', { name: /Thư mục nhật ký tìm được/ })).toHaveValue(String.raw`D:\AI data\sessions`);
+  await page.evaluate(() => sessionStorage.removeItem('fixture-expired-activation'));
+  await codex.getByRole('button', { name: 'Sao chép và chọn' }).click();
+  await expect.poll(() => page.evaluate(() => JSON.parse(sessionStorage.getItem('fixture-picker') || '{}').clipboard))
+    .toBe(String.raw`D:\AI data\sessions`);
 });
 
 test('a browser without persistent folder access can view a folder locally for one visit', async ({ page, baseURL }, testInfo) => {

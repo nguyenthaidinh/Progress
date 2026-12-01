@@ -4,6 +4,16 @@ export default {
   folderPaths: { codex: '.codex/sessions', claude: '.claude/projects' },
   defaultPath: 'Default path for', copyPath: 'Copy path', pathCopied: 'Path copied.',
   copyAndPick: 'Copy and choose', openAfterCopy: 'Path copied. Click Choose folder, then paste the path.',
+  codexPathTitle: 'Find the folder from a Codex chat',
+  codexPathHelp: {
+    windows: 'Open a local chat in the Codex app, press Ctrl+Alt+Shift+C, then paste below. If the shortcut is unavailable, look for Copy conversation path in Codex.',
+    mac: 'Open a local chat in the Codex app, press ⌘⌥⇧C, then paste below.',
+    other: 'If Copy conversation path is available in your Codex app, use it in a local chat and paste the result below.',
+  },
+  codexPathInput: 'Paste the conversation path',
+  codexPathFound: 'Folder identified. Click Copy and choose to use this path.',
+  codexFoundFolder: 'Detected log folder for',
+  codexPathInvalid: 'Paste a path to a rollout .jsonl file copied from Codex.',
   pathCopyFallback: 'The path is selected. Press Ctrl+C or ⌘C to copy it.',
   pathHelp: {
     windows: 'Click Copy and choose. Paste into the picker’s address bar, press Enter and confirm the folder.',
