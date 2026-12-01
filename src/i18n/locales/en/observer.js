@@ -1,7 +1,14 @@
 export default {
   entry: 'Observe without installing', title: 'Your AI, in view.', subtitle: 'Observe Codex and Claude logs on this computer. Free, with no installation or account required.',
-  privacy: 'Logs stay in this browser', readOnly: 'Read only', back: 'Local workspace', folder: 'Choose folder for', files: 'Import log files', change: 'Change folder for', clear: 'Disconnect and clear', refresh: 'Refresh',
+  privacy: 'Logs are read on this computer', readOnly: 'Read only', back: 'Local workspace', folder: 'Choose folder for', files: 'Import log files', change: 'Change folder for', clear: 'Disconnect and clear', refresh: 'Refresh',
   folderPaths: { codex: '.codex/sessions', claude: '.claude/projects' },
+  defaultPath: 'Default path for', copyPath: 'Copy path', pathCopied: 'Path copied.',
+  pathCopyFallback: 'The path is selected. Press Ctrl+C or ⌘C to copy it.',
+  pathHelp: {
+    windows: 'Copy the path, then choose a folder. Paste into the picker’s address bar, press Enter and confirm the folder.',
+    mac: 'Copy the path, then choose a folder. In the picker, press ⌘⇧G, paste the path, press Enter and confirm the folder.',
+    other: 'Copy the path, then choose a folder. Paste the path into the picker to open the log folder.',
+  },
   help: 'Choose one folder or both. LioOps remembers them in this browser and only reads .jsonl logs.',
   unsupported: 'Folder access is unavailable in this browser. Use Chrome or Edge over HTTPS, or import log files to view a snapshot.',
   secure: 'Folder access requires HTTPS or localhost. File import is still available.',

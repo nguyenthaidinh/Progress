@@ -1,7 +1,14 @@
 export default {
   entry: 'Quan sát không cài', title: 'AI của bạn, nhìn là rõ.', subtitle: 'Quan sát nhật ký Codex và Claude trên máy này. Miễn phí, không cần cài đặt hay tạo tài khoản.',
-  privacy: 'Nhật ký ở trong trình duyệt', readOnly: 'Chỉ quan sát', back: 'Không gian local', folder: 'Chọn thư mục', files: 'Nhập file nhật ký', change: 'Đổi thư mục', clear: 'Ngắt và xóa dữ liệu đang xem', refresh: 'Làm mới',
+  privacy: 'Nhật ký chỉ được đọc trên máy này', readOnly: 'Chỉ quan sát', back: 'Không gian local', folder: 'Chọn thư mục', files: 'Nhập file nhật ký', change: 'Đổi thư mục', clear: 'Ngắt và xóa dữ liệu đang xem', refresh: 'Làm mới',
   folderPaths: { codex: '.codex/sessions', claude: '.claude/projects' },
+  defaultPath: 'Đường dẫn mặc định cho', copyPath: 'Sao chép đường dẫn', pathCopied: 'Đã sao chép đường dẫn.',
+  pathCopyFallback: 'Đường dẫn đã được bôi đen. Nhấn Ctrl+C hoặc ⌘C để sao chép.',
+  pathHelp: {
+    windows: 'Sao chép đường dẫn, rồi bấm Chọn thư mục. Trong hộp chọn, dán vào thanh địa chỉ, nhấn Enter rồi xác nhận.',
+    mac: 'Sao chép đường dẫn, rồi bấm Chọn thư mục. Trong hộp chọn, nhấn ⌘⇧G, dán đường dẫn, nhấn Enter rồi xác nhận.',
+    other: 'Sao chép đường dẫn, rồi bấm Chọn thư mục. Trong hộp chọn, dán đường dẫn để đi tới thư mục nhật ký.',
+  },
   help: 'Có thể chọn một hoặc cả hai thư mục. LioOps nhớ lựa chọn trong trình duyệt này và chỉ đọc nhật ký .jsonl.',
   unsupported: 'Trình duyệt này chưa hỗ trợ đọc thư mục. Dùng Chrome hoặc Edge qua HTTPS, hoặc nhập file để xem bản chụp nhật ký.',
   secure: 'Đọc thư mục cần HTTPS hoặc localhost. Bạn vẫn có thể nhập file.',

@@ -2,6 +2,10 @@
 .ob-folders { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr)); gap:12px; margin-bottom:12px; }
 .ob-folder { min-width:0; padding:12px; border:1px solid #35495e; border-radius:9px; }
 .ob-folder .ob-source-actions { margin-top:10px; }
+.ob-source .ob-path-help { margin:0 0 12px; }
+.ob-path { display:flex; flex-wrap:wrap; gap:8px; margin:8px 0; }
+.ob-path-value { flex:1 1 240px; min-width:0; max-width:100%; padding:8px; border:1px solid #35495e; border-radius:8px; background:#101a27; color:#9adace; font:12px monospace; }
+.ob-path-feedback:empty { display:none; }
 body:has(>.ob-app) { height:auto; overflow:auto; }
 .ob-source small,.ob-session span,.ob-session time { overflow-wrap:anywhere; }
 html[data-observer] .tb-actions,html[data-observer] .demo-chip,html[data-observer] #perm-stack,html[data-observer] .ph-tabs,html[data-observer] #ds-actions,html[data-observer] #btn-give-work,html[data-observer] #feed-toggle,html[data-observer] .kpi--cost,html[data-observer] #tl-open,html[data-observer] #wrap-open { display:none!important; }

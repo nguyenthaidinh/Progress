@@ -26,6 +26,12 @@ const READ = { mode: 'read' } as const;
 const subscribeCapabilities = () => () => {};
 const supportsPicker = () => typeof (window as PickerWindow).showDirectoryPicker === 'function';
 const secureContext = () => window.isSecureContext;
+function folderPlatform() {
+  if (/^win/i.test(navigator.platform)) return 'windows';
+  if (/^mac/i.test(navigator.platform)) return 'mac';
+  return 'other';
+}
+const needsFolderPath = (folder?: FolderSource) => !folder || folder.status === 'missing' || folder.status === 'failed';
 
 async function collectFolder(handle: ObserverFolder, slot: ObserverSlot, limit: number, current: () => boolean): Promise<FolderScan> {
   const found: LogFile[] = [];
@@ -89,14 +95,17 @@ export default function ObserverApp({ language }: { language: string }) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null), [selected, setSelected] = useState(''), [query, setQuery] = useState('');
   const [busy, setBusy] = useState(false), [feedback, setFeedback] = useState(''), [storageNote, setStorageNote] = useState('');
   const [folders, setFolders] = useState<FolderSources>({}), [importedCount, setImportedCount] = useState<number | null>(null);
+  const [pathFeedback, setPathFeedback] = useState<{ slot: ObserverSlot; text: string } | null>(null);
   const [restored, setRestored] = useState(false);
   const [limited, setLimited] = useState(false), [issues, setIssues] = useState(false), [office, setOffice] = useState(false);
   const canPick = useSyncExternalStore(subscribeCapabilities, supportsPicker, () => false), secure = useSyncExternalStore(subscribeCapabilities, secureContext, () => true);
+  const platform = useSyncExternalStore(subscribeCapabilities, folderPlatform, () => 'other' as const);
   const controlsBusy = busy || canPick && secure && !restored;
   const worker = useRef<Worker | null>(null), generation = useRef(0), working = useRef(false), changing = useRef(false);
   const currentFolders = useRef<FolderSources>({}), folderScans = useRef<Partial<Record<ObserverSlot, FolderScan>>>({});
   const imports = useRef<LogFile[] | null>(null), importsLimited = useRef(false);
   const input = useRef<HTMLInputElement>(null), frame = useRef<HTMLIFrameElement>(null), latest = useRef<Snapshot | null>(null), poll = useRef<() => void>(() => {});
+  const pathInputs = useRef<Partial<Record<ObserverSlot, HTMLInputElement | null>>>({});
   const invalidate = useCallback(() => { generation.current++; }, []);
   const publicWeb = process.env.NEXT_PUBLIC_OFFICE_WEB === '1';
   const number = (n: number | null) => n === null ? '—' : n.toLocaleString(locale);
@@ -318,27 +327,49 @@ export default function ObserverApp({ language }: { language: string }) {
     finishChange(id, true);
   }
 
+  async function copyFolderPath(slot: ObserverSlot, path: string) {
+    try {
+      await navigator.clipboard.writeText(path);
+      setPathFeedback({ slot, text: copy.pathCopied });
+    } catch {
+      const field = pathInputs.current[slot];
+      field?.focus();
+      field?.select();
+      setPathFeedback({ slot, text: copy.pathCopyFallback });
+    }
+  }
+
   const labels = { codex: 'Codex', claude: 'Claude', legacy: copy.previousFolder };
   const statuses = { ready: copy.auto, permission: copy.denied, missing: copy.missing, failed: copy.failed };
   const visible = snapshot?.sessions.filter(s => `${s.name} ${s.project} ${s.provider} ${s.model}`.toLowerCase().includes(query.toLowerCase())) || [];
   const session = snapshot?.sessions.find(s => s.id === selected), budget = session ? contextBudget({ ctx: session.contextUsed, ctxMax: session.contextMax }) : null;
   return <main className="ob-app">
     <header className="ob-header"><a href={publicWeb ? `${BASE}/?home` : `${BASE}/`} aria-label="LioOps"><Image src={`${BASE}/assets/branding/logo-wordmark-dark.svg`} alt="LioOps" width={160} height={46} unoptimized /></a><div className="ob-badges"><span>{copy.free}</span><span>{copy.readOnly}</span></div><a className="ob-back" href={publicWeb ? `${BASE}/office/?demo` : `${BASE}/`}>{publicWeb ? copy.demo : copy.back} ↗</a></header>
-    <section className="ob-intro"><span className="ob-eyebrow">CODEX · CLAUDE</span><h1>{copy.title}</h1><p>{copy.subtitle}</p><div className="ob-private">◈ {copy.privacy}</div></section>
+    <section className="ob-intro"><span className="ob-eyebrow" translate="no">CODEX · CLAUDE</span><h1>{copy.title}</h1><p>{copy.subtitle}</p><div className="ob-private">◈ {copy.privacy}</div></section>
     <section className="ob-source" aria-label={copy.source}>
+      {canPick && secure && (needsFolderPath(folders.codex) || needsFolderPath(folders.claude)) && <p className="ob-path-help">{copy.pathHelp[platform]}</p>}
       <div className="ob-folders">
         {OBSERVER_SLOTS.map(slot => {
           const folder = folders[slot];
           if (slot === 'legacy' && !folder) return null;
+          const relativePath = slot === 'legacy' ? '' : copy.folderPaths[slot];
+          const path = platform === 'windows' ? '%USERPROFILE%\\' + relativePath.replaceAll('/', '\\') : '~/' + relativePath;
+          const showPath = slot !== 'legacy' && needsFolderPath(folder);
           return <div className="ob-folder" key={slot} role="group" aria-label={labels[slot]}>
-            <b>{labels[slot]}</b>
-            <small>{folder ? `${folder.handle.name} · ${folder.remembered ? copy.remembered : copy.thisVisit}` : slot === 'legacy' ? '' : copy.folderPaths[slot]}</small>
+            <b translate={slot === 'legacy' ? undefined : 'no'}>{labels[slot]}</b>
+            {folder && <small><span translate="no">{folder.handle.name}</span> · {folder.remembered ? copy.remembered : copy.thisVisit}</small>}
             {folder && folder.status !== 'ready' && <small role="status">{statuses[folder.status]}</small>}
+            {showPath && <div className="ob-path">
+              <input className="ob-path-value" aria-label={`${copy.defaultPath} ${labels[slot]}`} translate="no" readOnly value={path}
+                ref={field => { pathInputs.current[slot] = field; }} onFocus={event => event.currentTarget.select()} />
+              <button type="button" onClick={() => void copyFolderPath(slot, path)}>{copy.copyPath}</button>
+            </div>}
             <div className="ob-source-actions">
-              {slot !== 'legacy' && <button className={!folder ? 'ob-primary' : undefined} disabled={!canPick || !secure || controlsBusy} onClick={() => void pickFolder(slot)}>{folder ? copy.change : copy.folder} {labels[slot]}</button>}
+              {slot !== 'legacy' && <button className={!folder ? 'ob-primary' : undefined} disabled={!canPick || !secure || controlsBusy} onClick={() => void pickFolder(slot)}>{folder ? copy.change : copy.folder} <span translate="no">{labels[slot]}</span></button>}
               {folder?.status === 'permission' && folder.handle.requestPermission && <button className="ob-primary" disabled={controlsBusy} onClick={() => void resumeFolder(slot)}>{copy.resumeFolder}</button>}
               {folder && <button className="ob-disconnect" disabled={controlsBusy} onClick={() => void forgetFolder(slot)}>{copy.forgetFolder}</button>}
             </div>
+            {showPath && <small className="ob-path-feedback" role="status">{pathFeedback?.slot === slot ? pathFeedback.text : ''}</small>}
           </div>;
         })}
       </div>
@@ -357,7 +388,7 @@ export default function ObserverApp({ language }: { language: string }) {
     {!snapshot?.sessions.length ? <section className="ob-empty"><span>✧</span><h2>{copy.empty}</h2><p>{copy.emptyHint}</p></section> : <>
       <div className="ob-view"><b>{snapshot.sessions.length} {copy.sessions.toLowerCase()}</b><span>{copy.countHint}</span><button aria-pressed={office} onClick={() => setOffice(!office)}>{office ? copy.list : copy.office}</button></div>
       {office && <section className="ob-office"><p>{copy.officeNote}</p><iframe ref={frame} title={copy.officeTitle} src={`${BASE}/office/?observe=1&lang=${language}&layout=cozy`} /></section>}
-      <section className="ob-content"><aside className="ob-sidebar"><input className="ob-search" aria-label={copy.search} placeholder={copy.search} value={query} onChange={e => setQuery(e.target.value)} /><div className="ob-session-list">{visible.map(s => <button className="ob-session" key={s.id} aria-current={s.id === selected} onClick={() => setSelected(s.id)}><small className={`ob-provider is-${s.provider}`}>{s.provider === 'codex' ? 'Codex' : 'Claude'}</small><b>{s.name}</b><span>{s.model || '—'}</span><time>{date(s.updatedAt)}</time></button>)}{!visible.length && <p>{copy.noMatches}</p>}</div></aside>
+      <section className="ob-content"><aside className="ob-sidebar"><input className="ob-search" aria-label={copy.search} placeholder={copy.search} value={query} onChange={e => setQuery(e.target.value)} /><div className="ob-session-list">{visible.map(s => <button className="ob-session" key={s.id} aria-current={s.id === selected} onClick={() => setSelected(s.id)}><small className={`ob-provider is-${s.provider}`} translate="no">{s.provider === 'codex' ? 'Codex' : 'Claude'}</small><b>{s.name}</b><span>{s.model || '—'}</span><time>{date(s.updatedAt)}</time></button>)}{!visible.length && <p>{copy.noMatches}</p>}</div></aside>
         {session && <article className="ob-detail"><div className="ob-detail-head"><div><h2>{session.name}</h2><p>{session.model || session.provider}</p></div><span className="ob-state">{session.status === 'work' ? copy.working : session.status === 'rest' ? copy.resting : copy.old}</span></div>
           <div className="ob-metrics"><div><span>{copy.context}</span><strong>{budget ? `${budget.leftPct}%` : '—'}</strong>{budget && <small>{number(session.contextUsed)} / {number(session.contextMax)}</small>}</div><div><span>{copy.input}</span><strong>{number(session.inputTokens)}</strong></div><div><span>{copy.output}</span><strong>{number(session.outputTokens)}</strong></div><div title={copy.quotaHint}><span>{copy.quota}</span><strong>—</strong><small>{copy.unknown}</small></div></div>
           <p className="ob-data-note">{copy.updated}: {date(session.updatedAt)} · {copy.estimate}</p>{session.partial && <p className="ob-notice">{copy.partial}</p>}<p className="ob-data-note">{copy.dataScope}</p>

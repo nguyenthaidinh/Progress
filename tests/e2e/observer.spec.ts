@@ -13,6 +13,35 @@ const log = (text = 'Check the tests') => {
   ].map(r => JSON.stringify({ timestamp, ...r })).join('\n') + '\n';
 };
 
+test('folder cards copy the default Windows path and support manual copy if blocked', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'platform', { value: 'Win32' });
+    Object.defineProperty(navigator, 'clipboard', { value: {
+      async writeText(text: string) {
+        if (text.endsWith('projects')) throw new DOMException('Clipboard blocked', 'NotAllowedError');
+        sessionStorage.setItem('fixture-copied-path', text);
+      },
+    } });
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(READER);
+  const codex = page.getByRole('group', { name: 'Codex', exact: true });
+  const claude = page.getByRole('group', { name: 'Claude', exact: true });
+  const codexPath = codex.getByRole('textbox', { name: /Đường dẫn mặc định/ });
+  const claudePath = claude.getByRole('textbox', { name: /Đường dẫn mặc định/ });
+  await expect(codexPath).toHaveValue(String.raw`%USERPROFILE%\.codex\sessions`);
+  await expect(claudePath).toHaveValue(String.raw`%USERPROFILE%\.claude\projects`);
+  await expect(codex.locator('b')).toHaveAttribute('translate', 'no');
+  await codex.getByRole('button', { name: 'Sao chép đường dẫn' }).click();
+  await expect(codex.getByRole('status')).toHaveText('Đã sao chép đường dẫn.');
+  expect(await page.evaluate(() => sessionStorage.getItem('fixture-copied-path'))).toBe(String.raw`%USERPROFILE%\.codex\sessions`);
+  await claude.getByRole('button', { name: 'Sao chép đường dẫn' }).click();
+  await expect(claudePath).toBeFocused();
+  expect(await claudePath.evaluate((field: HTMLInputElement) =>
+    field.value.slice(field.selectionStart ?? 0, field.selectionEnd ?? 0))).toBe(String.raw`%USERPROFILE%\.claude\projects`);
+  expect(await page.locator('.ob-app').evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
+});
+
 test('observer imports logs locally, renders real session data in 3D and never calls a backend API', async ({ page }) => {
   test.setTimeout(150_000);
   const errors: string[] = [], api: string[] = [];
