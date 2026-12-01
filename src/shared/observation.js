@@ -102,8 +102,15 @@ export function parseObservation(text, { name = 'session.jsonl', key = name, mod
 
 export function observationSnapshot(sessions, sampledAt = Date.now()) {
   const unique = new Map(); for (const s of sessions.filter(Boolean).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))) if (!unique.has(s.id)) unique.set(s.id, s);
+  const ordered = [...unique.values()];
+  const visible = ordered.slice(0, OBSERVATION_LIMITS.sessions);
+  // Preserve the newest session of each provider when the combined list is full.
+  if (visible.length < ordered.length && visible.every(s => s.provider === visible[0].provider)) {
+    const other = ordered.find(s => s.provider !== visible[0].provider);
+    if (other) visible[visible.length - 1] = other;
+  }
   return { version: OBSERVATION_VERSION, source: 'browser-log', sampledAt, capabilities: OBSERVATION_CAPABILITIES,
-    sessions: [...unique.values()].slice(0, OBSERVATION_LIMITS.sessions).map(s => ({ ...s, status: !s.updatedAt || sampledAt - s.updatedAt >= 120000 ? 'unknown' : s.status })) };
+    sessions: visible.map(s => ({ ...s, status: !s.updatedAt || sampledAt - s.updatedAt >= 120000 ? 'unknown' : s.status })) };
 }
 
 // Revalidate the iframe boundary instead of accepting arbitrary scene/event messages from a parent window.

@@ -7,7 +7,7 @@ import { resolveOfficeSource } from '@/shared/office-source.js';
 import { officeRequest } from '@/office/net/api.js';
 import RemotePairing from './RemotePairing';
 import { initRemoteBrowser, subscribeRemote, remoteState, remoteServerState } from '@/office/data/remote-browser.js';
-import { loadObserverFolder } from '@/shared/observer-folder-store';
+import { loadObserverFolders } from '@/shared/observer-folder-store';
 const subscribe = () => () => {};
 const selectedSource = () => resolveOfficeSource({ search: location.search, defaultSource: process.env.NEXT_PUBLIC_OFFICE_SOURCE });
 const BASE = process.env.NEXT_PUBLIC_BASE_PATH || '';
@@ -34,8 +34,8 @@ export default function ConnectionSetup({ language, publicWeb, staticBuild }: { 
     const isHome = () => location.pathname.replace(/\/+$/, '') === BASE && !location.search && !location.hash;
     if (!publicWeb || !initial || !isHome()) return;
     let active = true;
-    void Promise.all([loadObserverFolder(), initRemoteBrowser()]).then(([folder]) => {
-      if (active && folder && isHome() && remoteState().status === 'idle') location.replace(`${BASE}/observe/`);
+    void Promise.all([loadObserverFolders(), initRemoteBrowser()]).then(([folders]) => {
+      if (active && Object.keys(folders).length && isHome() && remoteState().status === 'idle') location.replace(`${BASE}/observe/`);
     }).catch(() => {});
     return () => { active = false; };
   }, [publicWeb, initial]);

@@ -20,6 +20,16 @@ test('unknown capacity is never replaced by a guessed model context window', () 
   assert.equal(s.contextMax, null); assert.equal(contextBudget({ ctx: s.contextUsed, ctxMax: s.contextMax }), null);
   assert.equal(observationSnapshot([s], now + 130000).sessions[0].status, 'unknown');
 });
+test('a full combined timeline keeps the newest session from the quieter provider', () => {
+  const codex = Array.from({ length: OBSERVATION_LIMITS.sessions + 1 }, (_, i) =>
+    parseObservation(jsonl({ ...meta, payload: { ...meta.payload, id: `codex-${i}` } }, prompt), { sampledAt: now }));
+  const claude = parseObservation(JSON.stringify({ type: 'user', sessionId: 'claude-older', timestamp: new Date(now - 60000).toISOString(),
+    message: { content: 'Older session' } }), { sampledAt: now });
+  const result = observationSnapshot([...codex, claude], now);
+  assert.equal(result.sessions.length, OBSERVATION_LIMITS.sessions);
+  assert.equal(result.sessions[0].provider, 'codex');
+  assert.equal(result.sessions.at(-1).id, claude.id);
+});
 test('assistant reasoning and secrets are excluded without discarding visible answers', () => {
   const s = parseObservation(jsonl(meta, prompt,
     { type: 'response_item', payload: { type: 'reasoning', summary: [{ text: 'PRIVATE_REASONING' }] } },

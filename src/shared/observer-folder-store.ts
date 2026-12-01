@@ -1,4 +1,6 @@
 type ReadPermission = { mode: 'read' };
+export const OBSERVER_SLOTS = ['codex', 'claude', 'legacy'] as const;
+export type ObserverSlot = typeof OBSERVER_SLOTS[number];
 export type ObserverFolder = FileSystemDirectoryHandle & {
   values(): AsyncIterable<ObserverFolder | FileSystemFileHandle>;
   queryPermission?(options: ReadPermission): Promise<PermissionState>;
@@ -18,19 +20,28 @@ function openStore(): Promise<IDBDatabase> {
   });
 }
 
-async function accessFolder(value?: ObserverFolder | null): Promise<ObserverFolder | null> {
+function legacySlot(handle?: ObserverFolder): ObserverSlot {
+  if (handle?.name === 'sessions') return 'codex';
+  if (handle?.name === 'projects') return 'claude';
+  return 'legacy';
+}
+
+export async function loadObserverFolders(): Promise<Partial<Record<ObserverSlot, ObserverFolder>>> {
   const db = await openStore();
   try {
     return await new Promise((resolve, reject) => {
-      const tx = db.transaction('settings', value === undefined ? 'readonly' : 'readwrite');
+      const tx = db.transaction('settings', 'readonly');
       const store = tx.objectStore('settings');
-      // Only the browser's directory handle is stored. Files and parsed sessions stay in memory.
-      const request = value === undefined ? store.get('folder')
-        : value === null ? store.delete('folder') : store.put(value, 'folder');
+      const requests = OBSERVER_SLOTS.map(slot => store.get(slot));
+      const previous = store.get('folder');
       tx.oncomplete = () => {
-        if (value !== undefined) { resolve(null); return; }
-        const handle = request.result;
-        resolve(handle?.kind === 'directory' && typeof handle.values === 'function' ? handle : null);
+        const folders: Partial<Record<ObserverSlot, ObserverFolder>> = {};
+        requests.forEach(({ result }, index) => {
+          if (result?.kind === 'directory' && typeof result.values === 'function') folders[OBSERVER_SLOTS[index]] = result;
+        });
+        const old = previous.result;
+        if (old?.kind === 'directory' && typeof old.values === 'function') folders[legacySlot(old)] ??= old;
+        resolve(folders);
       };
       tx.onabort = () => reject(tx.error);
     });
@@ -39,5 +50,24 @@ async function accessFolder(value?: ObserverFolder | null): Promise<ObserverFold
   }
 }
 
-export const loadObserverFolder = () => accessFolder();
-export const saveObserverFolder = (folder: ObserverFolder | null) => accessFolder(folder);
+export async function saveObserverFolder(slot: ObserverSlot, folder: ObserverFolder | null): Promise<void> {
+  const db = await openStore();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction('settings', 'readwrite');
+      const store = tx.objectStore('settings');
+      // Persist directory handles only. File contents and parsed sessions stay in memory.
+      if (folder) store.put(folder, slot);
+      else store.delete(slot);
+      const previous = store.get('folder');
+      previous.onsuccess = () => {
+        // Replacing or forgetting a slot must also remove its old-format handle.
+        if (previous.result && legacySlot(previous.result) === slot) store.delete('folder');
+      };
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error);
+    });
+  } finally {
+    db.close();
+  }
+}

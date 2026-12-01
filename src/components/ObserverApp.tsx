@@ -5,7 +5,7 @@ import en from '@/i18n/locales/en/observer.js';
 import vi from '@/i18n/locales/vi/observer.js';
 import { contextBudget } from '@/shared/token-budget.js';
 import { OBSERVATION_LIMITS, logFileAllowed } from '@/shared/observation.js';
-import { loadObserverFolder, saveObserverFolder, type ObserverFolder } from '@/shared/observer-folder-store';
+import { loadObserverFolders, OBSERVER_SLOTS, saveObserverFolder, type ObserverFolder, type ObserverSlot } from '@/shared/observer-folder-store';
 
 type Message = { role: string; text: string; at: number | null };
 type Session = { id: string; provider: string; name: string; project: string; model: string; updatedAt: number | null; status: string; partial: boolean; invalidLines: number;
@@ -13,190 +13,343 @@ type Session = { id: string; provider: string; name: string; project: string; mo
 type Snapshot = { version: number; source: string; sampledAt: number; sessions: Session[] };
 type LogFile = { file: File; key: string; handle?: { getFile(): Promise<File> } };
 type PickerWindow = Window & { showDirectoryPicker?: (options: { mode: 'read'; id: string }) => Promise<ObserverFolder> };
+type FolderSource = {
+  handle: ObserverFolder;
+  remembered: boolean;
+  status: 'ready' | 'permission' | 'missing' | 'failed';
+};
+type FolderSources = Partial<Record<ObserverSlot, FolderSource>>;
+type FolderScan = { files: LogFile[]; limited: boolean; scannedAt: number };
+
 const BASE = process.env.NEXT_PUBLIC_BASE_PATH || '';
 const READ = { mode: 'read' } as const;
 const subscribeCapabilities = () => () => {};
 const supportsPicker = () => typeof (window as PickerWindow).showDirectoryPicker === 'function';
 const secureContext = () => window.isSecureContext;
 
+async function collectFolder(handle: ObserverFolder, slot: ObserverSlot, limit: number, current: () => boolean): Promise<FolderScan> {
+  const found: LogFile[] = [];
+  let entries = 0, limited = false;
+
+  async function walk(dir: ObserverFolder, prefix: string, depth: number) {
+    for await (const entry of dir.values()) {
+      if (!current()) throw new DOMException('Cancelled', 'AbortError');
+      if (++entries > limit) { limited = true; return; }
+      const key = `${prefix}/${entry.name}`;
+      if (entry.kind === 'file' && logFileAllowed(entry.name)) {
+        try { found.push({ file: await entry.getFile(), key, handle: entry }); }
+        catch (error) {
+          if ((error as Error).name === 'NotAllowedError') throw error;
+          limited = true;
+        }
+      } else if (entry.kind === 'directory' && !['node_modules', '.git', 'credentials', 'auth'].includes(entry.name)) {
+        if (depth < 8) await walk(entry, key, depth + 1);
+        else limited = true;
+      }
+      if (entries > limit) return;
+    }
+  }
+  await walk(handle, slot, 0);
+  found.sort((a, b) => b.file.lastModified - a.file.lastModified);
+  return {
+    files: found.slice(0, OBSERVATION_LIMITS.files),
+    limited: limited || found.length > OBSERVATION_LIMITS.files,
+    scannedAt: Date.now(),
+  };
+}
+
+async function refreshFolder(cached: FolderScan, current: () => boolean): Promise<FolderScan> {
+  const files: LogFile[] = [];
+  for (const entry of cached.files) {
+    if (!current()) throw new DOMException('Cancelled', 'AbortError');
+    if (!entry.handle) continue;
+    try { files.push({ ...entry, file: await entry.handle.getFile() }); }
+    catch (error) {
+      if ((error as Error).name === 'NotAllowedError') throw error;
+    }
+  }
+  return { ...cached, files };
+}
+
+function combineFiles(scans: FolderScan[]) {
+  // Include recent logs from each linked folder within the existing total processing budget.
+  const files: LogFile[] = [];
+  const total = scans.reduce((count, scan) => count + scan.files.length, 0);
+  for (let index = 0; files.length < Math.min(total, OBSERVATION_LIMITS.files); index++) {
+    for (const scan of scans) {
+      if (scan.files[index]) files.push(scan.files[index]);
+      if (files.length === OBSERVATION_LIMITS.files) break;
+    }
+  }
+  return { files, limited: total > OBSERVATION_LIMITS.files || scans.some(scan => scan.limited) };
+}
+
 export default function ObserverApp({ language }: { language: string }) {
   const copy = language === 'vi' ? vi : en, locale = language === 'vi' ? 'vi-VN' : 'en-US';
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null), [selected, setSelected] = useState(''), [query, setQuery] = useState('');
-  const [mode, setMode] = useState<'folder' | 'files' | ''>(''), [source, setSource] = useState(''), [busy, setBusy] = useState(false), [feedback, setFeedback] = useState('');
-  const [remembered, setRemembered] = useState<ObserverFolder | null>(null), [storageNote, setStorageNote] = useState('');
+  const [busy, setBusy] = useState(false), [feedback, setFeedback] = useState(''), [storageNote, setStorageNote] = useState('');
+  const [folders, setFolders] = useState<FolderSources>({}), [importedCount, setImportedCount] = useState<number | null>(null);
+  const [restored, setRestored] = useState(false);
   const [limited, setLimited] = useState(false), [issues, setIssues] = useState(false), [office, setOffice] = useState(false);
   const canPick = useSyncExternalStore(subscribeCapabilities, supportsPicker, () => false), secure = useSyncExternalStore(subscribeCapabilities, secureContext, () => true);
-  const worker = useRef<Worker | null>(null), generation = useRef(0), working = useRef(false), directory = useRef<ObserverFolder | null>(null), sourceFiles = useRef<LogFile[]>([]);
-  const lastScan = useRef(0);
+  const controlsBusy = busy || canPick && secure && !restored;
+  const worker = useRef<Worker | null>(null), generation = useRef(0), working = useRef(false), changing = useRef(false);
+  const currentFolders = useRef<FolderSources>({}), folderScans = useRef<Partial<Record<ObserverSlot, FolderScan>>>({});
+  const imports = useRef<LogFile[] | null>(null), importsLimited = useRef(false);
   const input = useRef<HTMLInputElement>(null), frame = useRef<HTMLIFrameElement>(null), latest = useRef<Snapshot | null>(null), poll = useRef<() => void>(() => {});
   const invalidate = useCallback(() => { generation.current++; }, []);
   const publicWeb = process.env.NEXT_PUBLIC_OFFICE_WEB === '1';
   const number = (n: number | null) => n === null ? '—' : n.toLocaleString(locale);
   const date = (at: number | null) => at ? new Date(at).toLocaleString(locale, { dateStyle: 'short', timeStyle: 'short' }) : '—';
-  function publish(value: Snapshot | null) { frame.current?.contentWindow?.postMessage({ kind: 'lioops-observation', version: 1, snapshot: value }, location.origin); }
-  useEffect(() => { latest.current = snapshot; publish(snapshot); }, [snapshot]);
+  const publish = useCallback((value: Snapshot | null) => {
+    frame.current?.contentWindow?.postMessage({ kind: 'lioops-observation', version: 1, snapshot: value }, location.origin);
+  }, []);
+  useEffect(() => { latest.current = snapshot; publish(snapshot); }, [snapshot, publish]);
   useEffect(() => {
-    const w = new Worker(new URL('../workers/observation.worker.js', import.meta.url), { type: 'module' }); worker.current = w;
+    const w = new Worker(new URL('../workers/observation.worker.js', import.meta.url), { type: 'module' });
+    worker.current = w;
     w.onmessage = ({ data }) => {
       if (data?.id !== generation.current || !['snapshot', 'unchanged'].includes(data.kind)) return;
-      if (data.kind === 'unchanged') { working.current = false; setBusy(false); return; }
-      working.current = false; setBusy(false); setSnapshot(data.snapshot); setIssues(!!data.failed || data.snapshot.sessions.some((s: Session) => s.invalidLines));
+      working.current = false;
+      setBusy(false);
+      if (data.kind === 'unchanged') return;
+      setSnapshot(data.snapshot);
+      setIssues(!!data.failed || data.snapshot.sessions.some((s: Session) => s.invalidLines));
       setFeedback(data.snapshot.sessions.length ? '' : copy.noData);
       setSelected(old => data.snapshot.sessions.some((s: Session) => s.id === old) ? old : data.snapshot.sessions[0]?.id || '');
     };
     w.onerror = () => { working.current = false; setBusy(false); setFeedback(copy.failed); };
-    const message = (event: MessageEvent) => { if (event.origin === location.origin && event.source === frame.current?.contentWindow && event.data?.kind === 'lioops-observer-ready') publish(latest.current); };
+    const message = (event: MessageEvent) => {
+      if (event.origin === location.origin && event.source === frame.current?.contentWindow && event.data?.kind === 'lioops-observer-ready') publish(latest.current);
+    };
     window.addEventListener('message', message);
     const timer = setInterval(() => { if (!document.hidden) poll.current(); }, 2500);
-    return () => { invalidate(); working.current = false; w.terminate(); worker.current = null; clearInterval(timer); window.removeEventListener('message', message); };
-  }, [copy, invalidate]);
-  const reset = useCallback(() => {
-    generation.current++; directory.current = null; sourceFiles.current = []; working.current = false;
-    latest.current = null;
-    worker.current?.postMessage({ kind: 'clear' });
-    setSnapshot(null); setSelected(''); setMode(''); setSource(''); setFeedback(''); setLimited(false); setIssues(false); setBusy(false); setOffice(false);
-    if (input.current) input.current.value = '';
-  }, []);
-  const collect = useCallback(async (handle: ObserverFolder, id: number) => {
-    const found: LogFile[] = []; let entries = 0, cut = false;
-    async function walk(dir: ObserverFolder, prefix = '', depth = 0) {
-      for await (const entry of dir.values()) {
-        if (id !== generation.current) throw new DOMException('Cancelled', 'AbortError');
-        if (++entries > OBSERVATION_LIMITS.entries) { cut = true; return; }
-        const key = `${prefix}/${entry.name}`;
-        if (entry.kind === 'file' && logFileAllowed(entry.name)) { try { found.push({ file: await entry.getFile(), key, handle: entry }); } catch (error) { if ((error as Error).name === 'NotAllowedError') throw error; cut = true; } }
-        else if (entry.kind === 'directory' && !['node_modules', '.git', 'credentials', 'auth'].includes(entry.name)) { if (depth < 8) await walk(entry, key, depth + 1); else cut = true; }
-        if (entries > OBSERVATION_LIMITS.entries) return;
-      }
-    }
-    await walk(handle); found.sort((a, b) => b.file.lastModified - a.file.lastModified);
-    return { files: found.slice(0, OBSERVATION_LIMITS.files), limited: cut || found.length > OBSERVATION_LIMITS.files };
-  }, []);
-  const scan = useCallback(async (handle: ObserverFolder | null = directory.current, files = sourceFiles.current, first = false, requestedId?: number) => {
-    if (working.current || !worker.current) return;
-    const id = requestedId ?? ++generation.current;
-    working.current = true; if (first) { setBusy(true); setFeedback(handle ? copy.scanning : copy.parsing); }
-    try {
-      if (handle?.queryPermission && await handle.queryPermission(READ) !== 'granted') throw new DOMException('Permission removed', 'NotAllowedError');
-      if (handle && (first || Date.now() - lastScan.current > 15000)) {
-        const result = await collect(handle, id); files = result.files; if (id !== generation.current) return; lastScan.current = Date.now(); setLimited(result.limited);
-      } else if (handle) {
-        const refreshed: LogFile[] = []; for (const entry of files) if (entry.handle) { try { refreshed.push({ ...entry, file: await entry.handle.getFile() }); } catch (error) { if ((error as Error).name === 'NotAllowedError') throw error; } }
-        files = refreshed;
-      }
-      if (id !== generation.current) return;
-      sourceFiles.current = files; worker.current.postMessage({ kind: 'read', id, reset: first, files: files.map(({ file, key }) => ({ file, key })), sampledAt: Date.now() });
-    } catch (error) {
-      if (id !== generation.current) return;
-      working.current = false; setBusy(false);
-      const errorName = (error as Error).name;
-      if (errorName === 'NotAllowedError' || errorName === 'NotFoundError') {
-        reset();
-        setFeedback(errorName === 'NotAllowedError' ? copy.denied : copy.missing);
-      } else if (errorName !== 'AbortError') setFeedback(copy.failed);
-    }
-  }, [collect, copy, reset]);
-  useEffect(() => { poll.current = () => { if (directory.current && !working.current) void scan(); }; }, [scan]);
+    return () => {
+      invalidate();
+      changing.current = false;
+      working.current = false;
+      w.terminate();
+      worker.current = null;
+      clearInterval(timer);
+      window.removeEventListener('message', message);
+    };
+  }, [copy, invalidate, publish]);
 
-  const connectFolder = useCallback((handle: ObserverFolder) => {
-    reset();
-    directory.current = handle;
-    setMode('folder');
-    setSource(handle.name);
-    return scan(handle, [], true);
-  }, [reset, scan]);
+  const clearView = useCallback(() => {
+    latest.current = null;
+    publish(null);
+    worker.current?.postMessage({ kind: 'clear' });
+    setSnapshot(null);
+    setIssues(false);
+    setLimited(false);
+    setFeedback('');
+  }, [publish]);
+
+  const updateFolder = useCallback((slot: ObserverSlot, source?: FolderSource) => {
+    const next = { ...currentFolders.current };
+    if (source) next[slot] = source;
+    else delete next[slot];
+    currentFolders.current = next;
+    setFolders(next);
+  }, []);
+
+  const scan = useCallback(async (force = false) => {
+    if (changing.current || working.current || !worker.current) return;
+    const slots = OBSERVER_SLOTS.filter(slot => currentFolders.current[slot]?.status === 'ready');
+    const imported = imports.current;
+    if (!imported && !slots.length) { setBusy(false); return; }
+    const id = ++generation.current;
+    const current = () => id === generation.current;
+    working.current = true;
+    if (force) { setBusy(true); setFeedback(imported ? copy.parsing : copy.scanning); }
+    let files = imported;
+    let truncated = importsLimited.current;
+
+    if (!files) {
+      const budget = Math.floor(OBSERVATION_LIMITS.entries / slots.length);
+      const scans = await Promise.all(slots.map(async slot => {
+        const source = currentFolders.current[slot]!;
+        try {
+          if (source.handle.queryPermission && await source.handle.queryPermission(READ) !== 'granted') {
+            throw new DOMException('Read permission expired', 'NotAllowedError');
+          }
+          if (!current()) return null;
+          const cached = folderScans.current[slot];
+          const scan = cached && !force && Date.now() - cached.scannedAt <= 15000
+            ? await refreshFolder(cached, current)
+            : await collectFolder(source.handle, slot, budget, current);
+          if (!current()) return null;
+          folderScans.current[slot] = scan;
+          return scan;
+        } catch (error) {
+          if (!current()) return null;
+          const name = (error as Error).name;
+          const status = name === 'NotAllowedError' ? 'permission' : name === 'NotFoundError' ? 'missing' : 'failed';
+          delete folderScans.current[slot];
+          updateFolder(slot, { ...source, status });
+          clearView();
+          return null;
+        }
+      }));
+      if (!current()) return;
+      const combined = combineFiles(scans.filter(scan => scan !== null));
+      files = combined.files;
+      truncated = combined.limited;
+    }
+    if (!current()) return;
+    setLimited(truncated);
+    worker.current?.postMessage({ kind: 'read', id, reset: force, files: files.map(({ file, key }) => ({ file, key })), sampledAt: Date.now() });
+  }, [clearView, copy, updateFolder]);
+
+  useEffect(() => {
+    poll.current = () => { if (!imports.current) void scan(); };
+  }, [scan]);
 
   useEffect(() => {
     if (!canPick || !secure) return;
     const id = generation.current;
-    void (async () => {
-      const handle = await loadObserverFolder();
-      if (!handle || id !== generation.current) return;
-      setRemembered(handle);
-      const permission = await handle.queryPermission?.(READ);
-      if (permission === 'granted' && id === generation.current) await connectFolder(handle);
-    })().catch(() => {});
-  }, [canPick, secure, connectFolder]);
-
-  async function pickFolder() {
-    const picker = (window as PickerWindow).showDirectoryPicker; if (!picker || working.current) return;
-    const id = ++generation.current;
-    working.current = true; setBusy(true);
-    try {
-      const handle = await picker.call(window, { ...READ, id: 'lioops-logs' });
+    void loadObserverFolders().then(saved => {
       if (id !== generation.current) return;
-      setStorageNote('');
-      try {
-        await saveObserverFolder(handle);
-        if (id !== generation.current) return;
-        setRemembered(handle);
-      } catch {
-        if (id !== generation.current) return;
-        setStorageNote(copy.notSaved);
+      setRestored(true);
+      for (const slot of OBSERVER_SLOTS) {
+        const handle = saved[slot];
+        if (handle) updateFolder(slot, { handle, remembered: true, status: 'ready' });
       }
-      await connectFolder(handle);
-    } catch (error) { if (id === generation.current) { working.current = false; setBusy(false); setFeedback((error as Error).name === 'AbortError' ? copy.cancelled : copy.failed); } }
-  }
-  async function resumeFolder() {
-    if (!remembered?.requestPermission || working.current) return;
-    const id = ++generation.current;
-    working.current = true;
+      void scan(true);
+    }).catch(() => { if (id === generation.current) setRestored(true); });
+  }, [canPick, secure, scan, updateFolder]);
+
+  function beginChange() {
+    if (changing.current) return null;
+    changing.current = true;
+    working.current = false;
     setBusy(true);
+    setStorageNote('');
+    return ++generation.current;
+  }
+
+  function finishChange(id: number, refresh: boolean) {
+    if (generation.current !== id) return;
+    changing.current = false;
+    if (refresh) void scan(true);
+    else setBusy(false);
+  }
+
+  function viewFolders() {
+    imports.current = null;
+    setImportedCount(null);
+    clearView();
+  }
+
+  async function pickFolder(slot: ObserverSlot) {
+    const picker = (window as PickerWindow).showDirectoryPicker;
+    if (!picker) return;
+    const id = beginChange();
+    if (id === null) return;
+    let refresh = false;
     try {
-      // Invoke directly from the button click so the browser can show its permission dialog.
-      const permission = await remembered.requestPermission(READ);
+      const handle = await picker.call(window, { ...READ, id: `lioops-${slot}-logs` });
       if (id !== generation.current) return;
-      if (permission === 'granted') await connectFolder(remembered);
-      else setFeedback(copy.denied);
+      let remembered = true;
+      try { await saveObserverFolder(slot, handle); }
+      catch { remembered = false; }
+      if (id !== generation.current) return;
+      if (!remembered) setStorageNote(copy.notSaved);
+      if (currentFolders.current[slot] || imports.current) viewFolders();
+      delete folderScans.current[slot];
+      updateFolder(slot, { handle, remembered, status: 'ready' });
+      refresh = true;
+    } catch (error) {
+      if (id === generation.current) setFeedback((error as Error).name === 'AbortError' ? copy.cancelled : copy.failed);
+    } finally { finishChange(id, refresh); }
+  }
+
+  async function resumeFolder(slot: ObserverSlot) {
+    const source = currentFolders.current[slot];
+    if (!source?.handle.requestPermission) return;
+    const id = beginChange();
+    if (id === null) return;
+    let refresh = false;
+    try {
+      const permission = await source.handle.requestPermission(READ);
+      if (id !== generation.current) return;
+      if (permission === 'granted') {
+        if (imports.current) viewFolders();
+        updateFolder(slot, { ...source, status: 'ready' });
+        refresh = true;
+      } else setFeedback(copy.denied);
     } catch {
       if (id === generation.current) setFeedback(copy.failed);
-    } finally {
-      if (id === generation.current) {
-        working.current = false;
-        setBusy(false);
-      }
-    }
+    } finally { finishChange(id, refresh); }
   }
 
-  async function forgetFolder() {
-    reset();
-    setStorageNote('');
-    if (!remembered) return;
-    working.current = true;
-    setBusy(true);
-    const id = generation.current;
+  async function forgetFolder(slot: ObserverSlot) {
+    const id = beginChange();
+    if (id === null) return;
+    delete folderScans.current[slot];
+    if (!imports.current) clearView();
     try {
-      await saveObserverFolder(null);
-      if (id === generation.current) setRemembered(null);
+      await saveObserverFolder(slot, null);
+      if (id === generation.current) updateFolder(slot);
     } catch {
-      if (id === generation.current) setStorageNote(copy.forgetFailed);
-    } finally {
       if (id === generation.current) {
-        working.current = false;
-        setBusy(false);
+        const source = currentFolders.current[slot];
+        if (source) updateFolder(slot, { ...source, status: 'failed' });
+        setStorageNote(copy.forgetFailed);
       }
-    }
+    } finally { finishChange(id, true); }
   }
+
   function importFiles(files: File[]) {
-    if (working.current) return; const id = ++generation.current, accepted = files.filter(f => logFileAllowed(f.name)).sort((a, b) => b.lastModified - a.lastModified);
-    directory.current = null; setMode('files'); setSource(`${accepted.length} .jsonl`); setLimited(accepted.length > OBSERVATION_LIMITS.files);
-    void scan(null, accepted.slice(0, OBSERVATION_LIMITS.files).map((file, index) => ({ file, key: `${index}/${file.name}` })), true, id);
+    const id = beginChange();
+    if (id === null) return;
+    const accepted = files.filter(f => logFileAllowed(f.name)).sort((a, b) => b.lastModified - a.lastModified);
+    imports.current = accepted.slice(0, OBSERVATION_LIMITS.files).map((file, index) => ({ file, key: `import/${index}/${file.name}` }));
+    importsLimited.current = accepted.length > OBSERVATION_LIMITS.files;
+    setImportedCount(accepted.length);
+    clearView();
+    finishChange(id, true);
   }
+
+  function leaveImport() {
+    const id = beginChange();
+    if (id === null) return;
+    viewFolders();
+    finishChange(id, true);
+  }
+
+  const labels = { codex: 'Codex', claude: 'Claude', legacy: copy.previousFolder };
+  const statuses = { ready: copy.auto, permission: copy.denied, missing: copy.missing, failed: copy.failed };
   const visible = snapshot?.sessions.filter(s => `${s.name} ${s.project} ${s.provider} ${s.model}`.toLowerCase().includes(query.toLowerCase())) || [];
   const session = snapshot?.sessions.find(s => s.id === selected), budget = session ? contextBudget({ ctx: session.contextUsed, ctxMax: session.contextMax }) : null;
   return <main className="ob-app">
     <header className="ob-header"><a href={publicWeb ? `${BASE}/?home` : `${BASE}/`} aria-label="LioOps"><Image src={`${BASE}/assets/branding/logo-wordmark-dark.svg`} alt="LioOps" width={160} height={46} unoptimized /></a><div className="ob-badges"><span>{copy.free}</span><span>{copy.readOnly}</span></div><a className="ob-back" href={publicWeb ? `${BASE}/office/?demo` : `${BASE}/`}>{publicWeb ? copy.demo : copy.back} ↗</a></header>
     <section className="ob-intro"><span className="ob-eyebrow">CODEX · CLAUDE</span><h1>{copy.title}</h1><p>{copy.subtitle}</p><div className="ob-private">◈ {copy.privacy}</div></section>
     <section className="ob-source" aria-label={copy.source}>
+      <div className="ob-folders">
+        {OBSERVER_SLOTS.map(slot => {
+          const folder = folders[slot];
+          if (slot === 'legacy' && !folder) return null;
+          return <div className="ob-folder" key={slot} role="group" aria-label={labels[slot]}>
+            <b>{labels[slot]}</b>
+            <small>{folder ? `${folder.handle.name} · ${folder.remembered ? copy.remembered : copy.thisVisit}` : slot === 'legacy' ? '' : copy.folderPaths[slot]}</small>
+            {folder && folder.status !== 'ready' && <small role="status">{statuses[folder.status]}</small>}
+            <div className="ob-source-actions">
+              {slot !== 'legacy' && <button className={!folder ? 'ob-primary' : undefined} disabled={!canPick || !secure || controlsBusy} onClick={() => void pickFolder(slot)}>{folder ? copy.change : copy.folder} {labels[slot]}</button>}
+              {folder?.status === 'permission' && folder.handle.requestPermission && <button className="ob-primary" disabled={controlsBusy} onClick={() => void resumeFolder(slot)}>{copy.resumeFolder}</button>}
+              {folder && <button className="ob-disconnect" disabled={controlsBusy} onClick={() => void forgetFolder(slot)}>{copy.forgetFolder}</button>}
+            </div>
+          </div>;
+        })}
+      </div>
       <div className="ob-source-actions">
-        {mode !== 'folder' && remembered?.requestPermission && <button className="ob-primary" disabled={busy} onClick={() => void resumeFolder()}>{copy.resumeFolder}</button>}
-        <button className={!remembered ? 'ob-primary' : undefined} disabled={!canPick || !secure || busy} onClick={() => void pickFolder()}>{mode || remembered ? copy.change : copy.folder}</button><button disabled={busy} onClick={() => input.current?.click()}>{copy.files}</button>
-        {mode && <button disabled={busy} onClick={() => void scan(directory.current, sourceFiles.current, true)}>{copy.refresh}</button>}
-        {(mode || remembered) && <button className="ob-disconnect" disabled={busy} onClick={() => void forgetFolder()}>{remembered ? copy.forgetFolder : copy.clear}</button>}
-        <input ref={input} className="ob-file-input" type="file" accept=".jsonl" multiple aria-label={copy.files} onChange={e => { importFiles([...e.target.files || []]); e.target.value = ''; }} /></div>
-      <p>{copy.help}</p>{!canPick && <p className="ob-notice">{secure ? copy.unsupported : copy.secure}</p>}
-      {source && <small>{source} · {mode === 'folder' ? copy.auto : copy.snapshot}</small>}
-      {remembered && <small>{copy.remembered}: {remembered.name}</small>}
+        <button disabled={controlsBusy} onClick={() => input.current?.click()}>{copy.files}</button>
+        {(importedCount !== null || OBSERVER_SLOTS.some(slot => folders[slot]?.status === 'ready')) && <button disabled={controlsBusy} onClick={() => void scan(true)}>{copy.refresh}</button>}
+        {importedCount !== null && <button className="ob-disconnect" disabled={controlsBusy} onClick={leaveImport}>{copy.clear}</button>}
+        <input ref={input} className="ob-file-input" type="file" accept=".jsonl" multiple aria-label={copy.files} disabled={controlsBusy} onChange={e => { importFiles([...e.target.files || []]); e.target.value = ''; }} />
+      </div>
+      <p>{copy.help}</p>{(!canPick || !secure) && <p className="ob-notice">{secure ? copy.unsupported : copy.secure}</p>}
+      {importedCount !== null && <small>{importedCount} .jsonl · {copy.snapshot}</small>}
       <div role="status" aria-live="polite" className="ob-feedback">{feedback}{busy && <span className="ob-loading" />}</div>
       {storageNote && <p className="ob-notice" role="status">{storageNote}</p>}
       {limited && <p className="ob-notice">{copy.limited}</p>}{issues && <p className="ob-notice">{copy.issues}</p>}

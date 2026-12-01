@@ -68,80 +68,126 @@ test('folder observation refreshes changed logs, preserves selection on cancel a
     } });
   }, log('First prompt'));
   await page.goto(READER);
-  await page.getByRole('button', { name: 'Chọn thư mục nhật ký', exact: true }).click();
+  await page.getByRole('button', { name: 'Chọn thư mục Codex', exact: true }).click();
   await expect(page.locator('.ob-session')).toHaveCount(1);
   expect(await page.evaluate(() => (window as unknown as { pickerMode: string }).pickerMode)).toBe('read');
   await page.evaluate(text => { const f = window as unknown as { logText: string; modified: number; cancel: boolean }; f.logText = text; f.modified++; f.cancel = true; }, log('Updated prompt'));
   await expect(page.locator('.ob-messages')).toContainText('Updated prompt');
-  await page.getByRole('button', { name: 'Đổi thư mục', exact: true }).click();
+  await page.getByRole('button', { name: 'Đổi thư mục Codex', exact: true }).click();
   await expect(page.locator('.ob-session')).toHaveCount(1);
   await expect(page.locator('.ob-feedback')).toContainText('Đã hủy chọn');
   await page.evaluate(() => { (window as unknown as { permission: string }).permission = 'denied'; });
-  await expect(page.locator('.ob-feedback')).toContainText('đã bị thu hồi');
+  await expect(page.getByRole('group', { name: 'Codex', exact: true })).toContainText('đã bị thu hồi');
   await expect(page.locator('.ob-session')).toHaveCount(0);
 });
 
-test('public home resumes the remembered folder, asks again only on click and forgets it locally', async ({ page }) => {
+test('public home restores both folders and controls permissions independently without uploading logs', async ({ page, baseURL }) => {
   test.skip(process.env.LIOOPS_OBSERVER_STATIC !== '1', 'Requires the public export.');
+  const origin = new URL(baseURL!).origin;
   const outbound: string[] = [];
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
   page.on('request', request => {
     const url = new URL(request.url());
-    if (!['GET', 'HEAD'].includes(request.method()) || url.hostname !== '127.0.0.1' ||
+    if (!['GET', 'HEAD'].includes(request.method()) || url.origin !== origin ||
         /\/(?:api|stream|event|hook|v1)(?:\/|$)/.test(url.pathname) || url.href.includes('LOCAL-PERSISTENCE-MARKER')) {
       outbound.push(request.url());
     }
   });
-  await page.addInitScript(text => {
-    // An actual directory handle from Chromium can be structured-cloned into IndexedDB.
-    // The native chooser and permission prompts are replaced by deterministic test controls.
+  const timestamp = new Date().toISOString();
+  const claudeLog = JSON.stringify({
+    type: 'user', timestamp, sessionId: 'claude-persistence', cwd: '/fixture/Claude project',
+    message: { content: 'CLAUDE-LOCAL-PERSISTENCE-MARKER' },
+  }) + '\n';
+  await page.addInitScript(({ codex, claude }) => {
+    // Real Chromium handles from the browser's private filesystem survive IndexedDB serialization.
+    // Chooser and permissions are deterministic controls for the test only.
     Object.defineProperties(FileSystemDirectoryHandle.prototype, {
-      queryPermission: { configurable: true, value: async () => localStorage.getItem('fixture-permission') || 'granted' },
-      requestPermission: { configurable: true, value: async ({ mode }: { mode: string }) => {
+      queryPermission: { configurable: true, value: async function (this: FileSystemDirectoryHandle) {
+        return localStorage.getItem('permission-' + this.name) || 'granted';
+      } },
+      requestPermission: { configurable: true, value: async function (this: FileSystemDirectoryHandle, { mode }: { mode: string }) {
         if (mode !== 'read') throw new Error('Unexpected write permission request');
-        const requests = Number(localStorage.getItem('fixture-requests') || 0);
-        localStorage.setItem('fixture-requests', String(requests + 1));
-        localStorage.setItem('fixture-permission', 'granted');
+        localStorage.setItem('fixture-request', this.name);
+        localStorage.setItem('permission-' + this.name, 'granted');
         return 'granted';
       } },
     });
-    Object.defineProperty(window, 'showDirectoryPicker', { configurable: true, value: async ({ mode }: { mode: string }) => {
+    Object.defineProperty(window, 'showDirectoryPicker', { configurable: true, value: async ({ id, mode }: { id: string; mode: string }) => {
       if (mode !== 'read') throw new Error('Unexpected write permission request');
+      const isCodex = id === 'lioops-codex-logs';
       const root = await navigator.storage.getDirectory();
-      const folder = await root.getDirectoryHandle('sessions', { create: true });
-      const file = await folder.getFileHandle('rollout-remembered.jsonl', { create: true });
+      const folder = await root.getDirectoryHandle(isCodex ? 'sessions' : 'projects', { create: true });
+      const file = await folder.getFileHandle('shared-name.jsonl', { create: true });
       const writable = await file.createWritable();
-      await writable.write(text);
+      await writable.write(isCodex ? codex : claude);
       await writable.close();
       return folder;
     } });
-  }, log('LOCAL-PERSISTENCE-MARKER'));
+  }, { codex: log('CODEX-LOCAL-PERSISTENCE-MARKER'), claude: claudeLog });
 
-  await page.goto('/vi/');
+  await page.goto('/vi/?home');
   await page.getByRole('link', { name: 'Xem hoạt động AI', exact: true }).click();
   await expect(page).toHaveURL(/\/vi\/observe\/$/);
-  await page.getByRole('button', { name: 'Chọn thư mục nhật ký', exact: true }).click();
-  await expect(page.locator('.ob-messages')).toContainText('LOCAL-PERSISTENCE-MARKER');
-  await expect(page.getByText('Thư mục đã nhớ: sessions')).toBeVisible();
+  const codex = page.getByRole('group', { name: 'Codex', exact: true });
+  const claude = page.getByRole('group', { name: 'Claude', exact: true });
+  const codexSession = page.locator('.ob-session').filter({ hasText: 'Observer shop' });
+  const claudeSession = page.locator('.ob-session').filter({ hasText: 'Claude project' });
+
+  await page.evaluate(async () => {
+    // Seed the prior release's single-folder record.
+    const picker = (window as unknown as { showDirectoryPicker(options: { id: string; mode: string }): Promise<FileSystemDirectoryHandle> }).showDirectoryPicker;
+    const handle = await picker({ id: 'lioops-codex-logs', mode: 'read' });
+    await new Promise<void>((resolve, reject) => {
+      const request = indexedDB.open('lioops-observer', 1);
+      request.onupgradeneeded = () => request.result.createObjectStore('settings');
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const db = request.result;
+        const tx = db.transaction('settings', 'readwrite');
+        tx.objectStore('settings').put(handle, 'folder');
+        tx.oncomplete = () => { db.close(); resolve(); };
+        tx.onabort = () => { db.close(); reject(tx.error); };
+      };
+    });
+  });
+  await page.goto('/vi/');
+  await expect(page).toHaveURL(/\/vi\/observe\/$/);
+  await expect(codexSession).toBeVisible();
+  await expect(codex).toContainText('sessions · Đã nhớ trong trình duyệt');
+
+  await codex.getByRole('button', { name: 'Đổi thư mục Codex' }).click();
+  await expect(codexSession).toBeVisible();
+  await claude.getByRole('button', { name: 'Chọn thư mục Claude' }).click();
+  await expect(page.locator('.ob-session')).toHaveCount(2);
+  await claudeSession.click();
+  await expect(page.locator('.ob-messages')).toContainText('CLAUDE-LOCAL-PERSISTENCE-MARKER');
 
   await page.goto('/vi/');
   await expect(page).toHaveURL(/\/vi\/observe\/$/);
-  await expect(page.locator('.ob-messages')).toContainText('LOCAL-PERSISTENCE-MARKER');
-  await page.evaluate(() => localStorage.setItem('fixture-permission', 'prompt'));
+  await expect(page.locator('.ob-session')).toHaveCount(2);
+  await page.evaluate(() => localStorage.setItem('permission-projects', 'prompt'));
+  await expect(claudeSession).toHaveCount(0);
+  await expect(codexSession).toBeVisible();
+  await expect(page.locator('.ob-messages')).not.toContainText('CLAUDE-LOCAL-PERSISTENCE-MARKER');
   await page.reload();
-  await expect(page.locator('.ob-session')).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Cho phép đọc lại thư mục' })).toBeVisible();
-  expect(await page.evaluate(() => localStorage.getItem('fixture-requests'))).toBeNull();
-  await page.getByRole('button', { name: 'Cho phép đọc lại thư mục' }).click();
-  await expect(page.locator('.ob-messages')).toContainText('LOCAL-PERSISTENCE-MARKER');
-  expect(await page.evaluate(() => localStorage.getItem('fixture-requests'))).toBe('1');
+  await expect(codexSession).toBeVisible();
+  await expect(claude.getByRole('button', { name: 'Cho phép đọc lại thư mục' })).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem('fixture-request'))).toBeNull();
+  await claude.getByRole('button', { name: 'Cho phép đọc lại thư mục' }).click();
+  await expect(page.locator('.ob-session')).toHaveCount(2);
+  expect(await page.evaluate(() => localStorage.getItem('fixture-request'))).toBe('projects');
 
-  await page.getByRole('button', { name: 'Ngắt và quên thư mục' }).click();
-  await expect(page.getByText('Thư mục đã nhớ: sessions')).toHaveCount(0);
-  await expect(page.locator('.ob-session')).toHaveCount(0);
+  await claude.getByRole('button', { name: 'Ngắt và quên thư mục' }).click();
+  await expect(codexSession).toBeVisible();
+  await expect(claudeSession).toHaveCount(0);
   await page.reload();
-  await expect(page.getByRole('button', { name: 'Chọn thư mục nhật ký' })).toBeVisible();
+  await expect(codexSession).toBeVisible();
+  await expect(claude.getByRole('button', { name: 'Chọn thư mục Claude' })).toBeVisible();
+  await expect(claudeSession).toHaveCount(0);
+
+  await codex.getByRole('button', { name: 'Ngắt và quên thư mục' }).click();
+  await expect(codex.getByRole('button', { name: 'Chọn thư mục Codex' })).toBeVisible();
   await expect(page.locator('.ob-session')).toHaveCount(0);
   await page.goto('/vi/');
   await expect(page.getByRole('link', { name: 'Xem hoạt động AI', exact: true })).toBeVisible();
