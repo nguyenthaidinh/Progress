@@ -25,7 +25,9 @@ const BASE = process.env.NEXT_PUBLIC_BASE_PATH || '';
 const READ = { mode: 'read' } as const;
 const subscribeCapabilities = () => () => {};
 const supportsPicker = () => typeof (window as PickerWindow).showDirectoryPicker === 'function';
+const supportsFolderImport = () => 'webkitdirectory' in HTMLInputElement.prototype;
 const secureContext = () => window.isSecureContext;
+const skippedDirectories = new Set(['node_modules', '.git', 'credentials', 'auth']);
 function folderPlatform() {
   if (/^win/i.test(navigator.platform)) return 'windows';
   if (/^mac/i.test(navigator.platform)) return 'mac';
@@ -48,7 +50,7 @@ async function collectFolder(handle: ObserverFolder, slot: ObserverSlot, limit: 
           if ((error as Error).name === 'NotAllowedError') throw error;
           limited = true;
         }
-      } else if (entry.kind === 'directory' && !['node_modules', '.git', 'credentials', 'auth'].includes(entry.name)) {
+      } else if (entry.kind === 'directory' && !skippedDirectories.has(entry.name)) {
         if (depth < 8) await walk(entry, key, depth + 1);
         else limited = true;
       }
@@ -99,12 +101,14 @@ export default function ObserverApp({ language }: { language: string }) {
   const [restored, setRestored] = useState(false);
   const [limited, setLimited] = useState(false), [issues, setIssues] = useState(false), [office, setOffice] = useState(false);
   const canPick = useSyncExternalStore(subscribeCapabilities, supportsPicker, () => false), secure = useSyncExternalStore(subscribeCapabilities, secureContext, () => true);
+  const canImportFolder = useSyncExternalStore(subscribeCapabilities, supportsFolderImport, () => false);
   const platform = useSyncExternalStore(subscribeCapabilities, folderPlatform, () => 'other' as const);
   const controlsBusy = busy || canPick && secure && !restored;
   const worker = useRef<Worker | null>(null), generation = useRef(0), working = useRef(false), changing = useRef(false);
   const currentFolders = useRef<FolderSources>({}), folderScans = useRef<Partial<Record<ObserverSlot, FolderScan>>>({});
   const imports = useRef<LogFile[] | null>(null), importsLimited = useRef(false);
   const input = useRef<HTMLInputElement>(null), frame = useRef<HTMLIFrameElement>(null), latest = useRef<Snapshot | null>(null), poll = useRef<() => void>(() => {});
+  const folderInput = useRef<HTMLInputElement>(null);
   const pathInputs = useRef<Partial<Record<ObserverSlot, HTMLInputElement | null>>>({});
   const invalidate = useCallback(() => { generation.current++; }, []);
   const publicWeb = process.env.NEXT_PUBLIC_OFFICE_WEB === '1';
@@ -309,12 +313,19 @@ export default function ObserverApp({ language }: { language: string }) {
     } finally { finishChange(id, true); }
   }
 
-  function importFiles(files: File[]) {
+  function importFiles(files: FileList | null) {
+    if (!files?.length) return;
     const id = beginChange();
     if (id === null) return;
-    const accepted = files.filter(f => logFileAllowed(f.name)).sort((a, b) => b.lastModified - a.lastModified);
+    const accepted: File[] = [];
+    for (let i = 0; i < Math.min(files.length, OBSERVATION_LIMITS.entries); i++) {
+      const file = files[i];
+      const ancestors = file.webkitRelativePath?.split('/').slice(1, -1) ?? [];
+      if (logFileAllowed(file.name) && ancestors.length <= 8 && !ancestors.some(name => skippedDirectories.has(name))) accepted.push(file);
+    }
+    accepted.sort((a, b) => b.lastModified - a.lastModified);
     imports.current = accepted.slice(0, OBSERVATION_LIMITS.files).map((file, index) => ({ file, key: `import/${index}/${file.name}` }));
-    importsLimited.current = accepted.length > OBSERVATION_LIMITS.files;
+    importsLimited.current = files.length > OBSERVATION_LIMITS.entries || accepted.length > OBSERVATION_LIMITS.files;
     setImportedCount(accepted.length);
     clearView();
     finishChange(id, true);
@@ -374,12 +385,21 @@ export default function ObserverApp({ language }: { language: string }) {
         })}
       </div>
       <div className="ob-source-actions">
+        {canImportFolder && <button className={!canPick || !secure ? 'ob-primary' : undefined} disabled={controlsBusy} onClick={() => folderInput.current?.click()}>{copy.folderSnapshot}</button>}
         <button disabled={controlsBusy} onClick={() => input.current?.click()}>{copy.files}</button>
         {(importedCount !== null || OBSERVER_SLOTS.some(slot => folders[slot]?.status === 'ready')) && <button disabled={controlsBusy} onClick={() => void scan(true)}>{copy.refresh}</button>}
         {importedCount !== null && <button className="ob-disconnect" disabled={controlsBusy} onClick={leaveImport}>{copy.clear}</button>}
-        <input ref={input} className="ob-file-input" type="file" accept=".jsonl" multiple aria-label={copy.files} disabled={controlsBusy} onChange={e => { importFiles([...e.target.files || []]); e.target.value = ''; }} />
+        <input ref={input} className="ob-file-input" type="file" accept=".jsonl" multiple aria-label={copy.files} disabled={controlsBusy} onChange={e => { importFiles(e.target.files); e.target.value = ''; }} />
+        {canImportFolder && <input ref={field => { folderInput.current = field; if (field) field.webkitdirectory = true; }} className="ob-directory-input" type="file"
+          aria-label={copy.folderSnapshot} disabled={controlsBusy} onChange={e => { importFiles(e.target.files); e.target.value = ''; }} />}
       </div>
-      <p>{copy.help}</p>{(!canPick || !secure) && <p className="ob-notice">{secure ? copy.unsupported : copy.secure}</p>}
+      {canPick && secure ? <p>{copy.help}</p> : <p className="ob-notice">{secure ? copy.unsupported : copy.secure}</p>}
+      <details className="ob-path-troubleshoot">
+        <summary>{copy.pathTroubleshoot}</summary>
+        {platform === 'windows' && <p>{copy.windowsPathFallback}</p>}
+        <p>{copy.customPathHelp}</p>
+        {canImportFolder && <p>{copy.folderSnapshotHelp}</p>}
+      </details>
       {importedCount !== null && <small>{importedCount} .jsonl · {copy.snapshot}</small>}
       <div role="status" aria-live="polite" className="ob-feedback">{feedback}{busy && <span className="ob-loading" />}</div>
       {storageNote && <p className="ob-notice" role="status">{storageNote}</p>}

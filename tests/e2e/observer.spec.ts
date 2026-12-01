@@ -1,4 +1,6 @@
 import { test, expect } from '@playwright/test';
+import { mkdir, writeFile } from 'node:fs/promises';
+import path from 'node:path';
 const READER = process.env.LIOOPS_OBSERVER_STATIC === '1' ? '/vi/observe/' : '/observe/?lang=vi';
 const log = (text = 'Check the tests') => {
   const timestamp = new Date().toISOString();
@@ -40,6 +42,37 @@ test('folder cards copy the default Windows path and support manual copy if bloc
   expect(await claudePath.evaluate((field: HTMLInputElement) =>
     field.value.slice(field.selectionStart ?? 0, field.selectionEnd ?? 0))).toBe(String.raw`%USERPROFILE%\.claude\projects`);
   expect(await page.locator('.ob-app').evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
+});
+
+test('a browser without persistent folder access can view a folder locally for one visit', async ({ page, baseURL }, testInfo) => {
+  const outbound: string[] = [];
+  const origin = new URL(baseURL!).origin;
+  page.on('request', request => {
+    const url = new URL(request.url());
+    if (request.method() !== 'GET' || url.origin !== origin || /\/(?:api|v1)(?:\/|$)/.test(url.pathname) || url.href.includes('ONE-VISIT-LOG')) {
+      outbound.push(request.url());
+    }
+  });
+  await page.addInitScript(() => {
+    Object.defineProperty(window, 'showDirectoryPicker', { value: undefined });
+  });
+  const directory = testInfo.outputPath('sessions');
+  const excluded = path.join(directory, 'credentials');
+  await mkdir(excluded, { recursive: true });
+  await writeFile(path.join(directory, 'rollout-fixture.jsonl'), log('ONE-VISIT-LOG'));
+  await writeFile(path.join(excluded, 'rollout-ignored.jsonl'), log('EXCLUDED-DIRECTORY').replace('observer-fixture', 'excluded-fixture'));
+
+  await page.goto(READER);
+  await expect(page.getByRole('button', { name: 'Chọn thư mục Codex' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Xem thư mục một lần' })).toBeEnabled();
+  await page.locator('.ob-directory-input').setInputFiles(directory);
+  await expect(page.locator('.ob-session')).toHaveCount(1);
+  await expect(page.locator('.ob-messages')).toContainText('ONE-VISIT-LOG');
+  await expect(page.locator('.ob-app')).toContainText('Xem một lần · chọn lại để cập nhật');
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Xem thư mục một lần' })).toBeEnabled();
+  await expect(page.locator('.ob-session')).toHaveCount(0);
+  expect(outbound).toEqual([]);
 });
 
 test('observer imports logs locally, renders real session data in 3D and never calls a backend API', async ({ page }) => {

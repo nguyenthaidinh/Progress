@@ -6,6 +6,9 @@
 .ob-path { display:flex; flex-wrap:wrap; gap:8px; margin:8px 0; }
 .ob-path-value { flex:1 1 240px; min-width:0; max-width:100%; padding:8px; border:1px solid #35495e; border-radius:8px; background:#101a27; color:#9adace; font:12px monospace; }
 .ob-path-feedback:empty { display:none; }
+.ob-directory-input { display:none; }
+.ob-path-troubleshoot { margin-top:10px; color:#a6bad3; font-size:12px; }
+.ob-path-troubleshoot summary { width:fit-content; cursor:pointer; }
 body:has(>.ob-app) { height:auto; overflow:auto; }
 .ob-source small,.ob-session span,.ob-session time { overflow-wrap:anywhere; }
 html[data-observer] .tb-actions,html[data-observer] .demo-chip,html[data-observer] #perm-stack,html[data-observer] .ph-tabs,html[data-observer] #ds-actions,html[data-observer] #btn-give-work,html[data-observer] #feed-toggle,html[data-observer] .kpi--cost,html[data-observer] #tl-open,html[data-observer] #wrap-open { display:none!important; }
