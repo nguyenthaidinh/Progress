@@ -254,13 +254,22 @@ export default function ObserverApp({ language }: { language: string }) {
     clearView();
   }
 
-  async function pickFolder(slot: ObserverSlot) {
+  async function pickFolder(slot: ObserverSlot, suggestedPath?: string) {
     const picker = (window as PickerWindow).showDirectoryPicker;
     if (!picker) return;
     const id = beginChange();
     if (id === null) return;
+    setFeedback('');
     let refresh = false;
     try {
+      if (suggestedPath) {
+        const copied = await copyFolderPath(slot, suggestedPath);
+        if (!copied || id !== generation.current) return;
+        if (navigator.userActivation && !navigator.userActivation.isActive) {
+          setPathFeedback({ slot, text: copy.openAfterCopy });
+          return;
+        }
+      }
       const handle = await picker.call(window, { ...READ, id: `lioops-${slot}-logs` });
       if (id !== generation.current) return;
       let remembered = true;
@@ -273,7 +282,11 @@ export default function ObserverApp({ language }: { language: string }) {
       updateFolder(slot, { handle, remembered, status: 'ready' });
       refresh = true;
     } catch (error) {
-      if (id === generation.current) setFeedback((error as Error).name === 'AbortError' ? copy.cancelled : copy.failed);
+      if (id === generation.current) {
+        const name = (error as Error).name;
+        if (suggestedPath && name === 'SecurityError') setPathFeedback({ slot, text: copy.openAfterCopy });
+        else setFeedback(name === 'AbortError' ? copy.cancelled : copy.failed);
+      }
     } finally { finishChange(id, refresh); }
   }
 
@@ -338,15 +351,17 @@ export default function ObserverApp({ language }: { language: string }) {
     finishChange(id, true);
   }
 
-  async function copyFolderPath(slot: ObserverSlot, path: string) {
+  async function copyFolderPath(slot: ObserverSlot, path: string): Promise<boolean> {
     try {
       await navigator.clipboard.writeText(path);
       setPathFeedback({ slot, text: copy.pathCopied });
+      return true;
     } catch {
       const field = pathInputs.current[slot];
       field?.focus();
       field?.select();
       setPathFeedback({ slot, text: copy.pathCopyFallback });
+      return false;
     }
   }
 
@@ -366,6 +381,7 @@ export default function ObserverApp({ language }: { language: string }) {
           const relativePath = slot === 'legacy' ? '' : copy.folderPaths[slot];
           const path = platform === 'windows' ? '%USERPROFILE%\\' + relativePath.replaceAll('/', '\\') : '~/' + relativePath;
           const showPath = slot !== 'legacy' && needsFolderPath(folder);
+          const canCopyAndPick = showPath && canPick && secure;
           return <div className="ob-folder" key={slot} role="group" aria-label={labels[slot]}>
             <b translate={slot === 'legacy' ? undefined : 'no'}>{labels[slot]}</b>
             {folder && <small><span translate="no">{folder.handle.name}</span> · {folder.remembered ? copy.remembered : copy.thisVisit}</small>}
@@ -373,10 +389,11 @@ export default function ObserverApp({ language }: { language: string }) {
             {showPath && <div className="ob-path">
               <input className="ob-path-value" aria-label={`${copy.defaultPath} ${labels[slot]}`} translate="no" readOnly value={path}
                 ref={field => { pathInputs.current[slot] = field; }} onFocus={event => event.currentTarget.select()} />
-              <button type="button" onClick={() => void copyFolderPath(slot, path)}>{copy.copyPath}</button>
+              <button type="button" disabled={controlsBusy} onClick={() => void copyFolderPath(slot, path)}>{copy.copyPath}</button>
             </div>}
             <div className="ob-source-actions">
-              {slot !== 'legacy' && <button className={!folder ? 'ob-primary' : undefined} disabled={!canPick || !secure || controlsBusy} onClick={() => void pickFolder(slot)}>{folder ? copy.change : copy.folder} <span translate="no">{labels[slot]}</span></button>}
+              {canCopyAndPick && <button type="button" className="ob-primary" disabled={controlsBusy} onClick={() => void pickFolder(slot, path)}>{copy.copyAndPick}</button>}
+              {slot !== 'legacy' && <button disabled={!canPick || !secure || controlsBusy} onClick={() => void pickFolder(slot)}>{folder ? copy.change : copy.folder} <span translate="no">{labels[slot]}</span></button>}
               {folder?.status === 'permission' && folder.handle.requestPermission && <button className="ob-primary" disabled={controlsBusy} onClick={() => void resumeFolder(slot)}>{copy.resumeFolder}</button>}
               {folder && <button className="ob-disconnect" disabled={controlsBusy} onClick={() => void forgetFolder(slot)}>{copy.forgetFolder}</button>}
             </div>

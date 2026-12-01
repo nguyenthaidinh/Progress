@@ -24,6 +24,15 @@ test('folder cards copy the default Windows path and support manual copy if bloc
         sessionStorage.setItem('fixture-copied-path', text);
       },
     } });
+    Object.defineProperty(navigator, 'userActivation', { value: {
+      get isActive() { return !sessionStorage.getItem('fixture-expired-activation'); },
+    } });
+    Object.defineProperty(window, 'showDirectoryPicker', { value: async (options: { id: string; mode: string }) => {
+      sessionStorage.setItem('fixture-picker', JSON.stringify({
+        ...options, clipboard: sessionStorage.getItem('fixture-copied-path'),
+      }));
+      throw new DOMException('Picker cancelled', 'AbortError');
+    } });
   });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(READER);
@@ -37,10 +46,24 @@ test('folder cards copy the default Windows path and support manual copy if bloc
   await codex.getByRole('button', { name: 'Sao chép đường dẫn' }).click();
   await expect(codex.getByRole('status')).toHaveText('Đã sao chép đường dẫn.');
   expect(await page.evaluate(() => sessionStorage.getItem('fixture-copied-path'))).toBe(String.raw`%USERPROFILE%\.codex\sessions`);
-  await claude.getByRole('button', { name: 'Sao chép đường dẫn' }).click();
+  await page.evaluate(() => sessionStorage.removeItem('fixture-copied-path'));
+  await codex.getByRole('button', { name: 'Sao chép và chọn' }).click();
+  await expect(page.locator('.ob-feedback')).toContainText('Đã hủy chọn');
+  const picker = await page.evaluate(() => sessionStorage.getItem('fixture-picker'));
+  expect(JSON.parse(picker!)).toEqual({ id: 'lioops-codex-logs', mode: 'read', clipboard: String.raw`%USERPROFILE%\.codex\sessions` });
+  await page.evaluate(() => {
+    sessionStorage.removeItem('fixture-picker');
+    sessionStorage.setItem('fixture-expired-activation', '1');
+  });
+  await codex.getByRole('button', { name: 'Sao chép và chọn' }).click();
+  await expect(codex.getByRole('status')).toContainText('Đã sao chép. Bấm Chọn thư mục');
+  expect(await page.evaluate(() => sessionStorage.getItem('fixture-picker'))).toBeNull();
+
+  await claude.getByRole('button', { name: 'Sao chép và chọn' }).click();
   await expect(claudePath).toBeFocused();
   expect(await claudePath.evaluate((field: HTMLInputElement) =>
     field.value.slice(field.selectionStart ?? 0, field.selectionEnd ?? 0))).toBe(String.raw`%USERPROFILE%\.claude\projects`);
+  expect(await page.evaluate(() => sessionStorage.getItem('fixture-picker'))).toBeNull();
   expect(await page.locator('.ob-app').evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
 });
 
