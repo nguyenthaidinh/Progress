@@ -2,6 +2,8 @@ export default {
   "title": "Connection setup",
   "heading": "Connect once. Keep your office.",
   "intro": "LioOps works with Codex and Claude on your computer. The connector will run in the background after installation and your permission.",
+  "observeIntro": "See sessions and token usage from Codex or Claude logs in your browser. No installation or log upload required.",
+  "observe": "View AI activity",
   "steps": [
     "Install the connector",
     "Allow access and choose projects",

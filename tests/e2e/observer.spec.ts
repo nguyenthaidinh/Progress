@@ -77,6 +77,74 @@ test('folder observation refreshes changed logs, preserves selection on cancel a
   await expect(page.locator('.ob-session')).toHaveCount(1);
   await expect(page.locator('.ob-feedback')).toContainText('Đã hủy chọn');
   await page.evaluate(() => { (window as unknown as { permission: string }).permission = 'denied'; });
-  await expect(page.locator('.ob-feedback')).toContainText('Quyền đọc thư mục đã bị thu hồi');
+  await expect(page.locator('.ob-feedback')).toContainText('đã bị thu hồi');
   await expect(page.locator('.ob-session')).toHaveCount(0);
+});
+
+test('public home resumes the remembered folder, asks again only on click and forgets it locally', async ({ page }) => {
+  test.skip(process.env.LIOOPS_OBSERVER_STATIC !== '1', 'Requires the public export.');
+  const outbound: string[] = [];
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  page.on('request', request => {
+    const url = new URL(request.url());
+    if (!['GET', 'HEAD'].includes(request.method()) || url.hostname !== '127.0.0.1' ||
+        /\/(?:api|stream|event|hook|v1)(?:\/|$)/.test(url.pathname) || url.href.includes('LOCAL-PERSISTENCE-MARKER')) {
+      outbound.push(request.url());
+    }
+  });
+  await page.addInitScript(text => {
+    // An actual directory handle from Chromium can be structured-cloned into IndexedDB.
+    // The native chooser and permission prompts are replaced by deterministic test controls.
+    Object.defineProperties(FileSystemDirectoryHandle.prototype, {
+      queryPermission: { configurable: true, value: async () => localStorage.getItem('fixture-permission') || 'granted' },
+      requestPermission: { configurable: true, value: async ({ mode }: { mode: string }) => {
+        if (mode !== 'read') throw new Error('Unexpected write permission request');
+        const requests = Number(localStorage.getItem('fixture-requests') || 0);
+        localStorage.setItem('fixture-requests', String(requests + 1));
+        localStorage.setItem('fixture-permission', 'granted');
+        return 'granted';
+      } },
+    });
+    Object.defineProperty(window, 'showDirectoryPicker', { configurable: true, value: async ({ mode }: { mode: string }) => {
+      if (mode !== 'read') throw new Error('Unexpected write permission request');
+      const root = await navigator.storage.getDirectory();
+      const folder = await root.getDirectoryHandle('sessions', { create: true });
+      const file = await folder.getFileHandle('rollout-remembered.jsonl', { create: true });
+      const writable = await file.createWritable();
+      await writable.write(text);
+      await writable.close();
+      return folder;
+    } });
+  }, log('LOCAL-PERSISTENCE-MARKER'));
+
+  await page.goto('/vi/');
+  await page.getByRole('link', { name: 'Xem hoạt động AI', exact: true }).click();
+  await expect(page).toHaveURL(/\/vi\/observe\/$/);
+  await page.getByRole('button', { name: 'Chọn thư mục nhật ký', exact: true }).click();
+  await expect(page.locator('.ob-messages')).toContainText('LOCAL-PERSISTENCE-MARKER');
+  await expect(page.getByText('Thư mục đã nhớ: sessions')).toBeVisible();
+
+  await page.goto('/vi/');
+  await expect(page).toHaveURL(/\/vi\/observe\/$/);
+  await expect(page.locator('.ob-messages')).toContainText('LOCAL-PERSISTENCE-MARKER');
+  await page.evaluate(() => localStorage.setItem('fixture-permission', 'prompt'));
+  await page.reload();
+  await expect(page.locator('.ob-session')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Cho phép đọc lại thư mục' })).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem('fixture-requests'))).toBeNull();
+  await page.getByRole('button', { name: 'Cho phép đọc lại thư mục' }).click();
+  await expect(page.locator('.ob-messages')).toContainText('LOCAL-PERSISTENCE-MARKER');
+  expect(await page.evaluate(() => localStorage.getItem('fixture-requests'))).toBe('1');
+
+  await page.getByRole('button', { name: 'Ngắt và quên thư mục' }).click();
+  await expect(page.getByText('Thư mục đã nhớ: sessions')).toHaveCount(0);
+  await expect(page.locator('.ob-session')).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Chọn thư mục nhật ký' })).toBeVisible();
+  await expect(page.locator('.ob-session')).toHaveCount(0);
+  await page.goto('/vi/');
+  await expect(page.getByRole('link', { name: 'Xem hoạt động AI', exact: true })).toBeVisible();
+  expect(outbound).toEqual([]);
+  expect(errors).toEqual([]);
 });

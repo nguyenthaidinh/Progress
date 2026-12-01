@@ -2,6 +2,8 @@ export default {
   "title": "Cấu hình kết nối",
   "heading": "Kết nối một lần. Dùng văn phòng như cũ.",
   "intro": "LioOps chạy cùng Codex và Claude trên máy của bạn. Phần kết nối sẽ tự chạy nền sau khi được cài và cho phép.",
+  "observeIntro": "Xem phiên và token từ nhật ký Codex hoặc Claude ngay trong trình duyệt. Không cần cài và nhật ký không được tải lên.",
+  "observe": "Xem hoạt động AI",
   "steps": [
     "Cài bộ kết nối trên máy",
     "Cho phép kết nối và chọn dự án",

@@ -6,7 +6,8 @@ import vi from '@/i18n/locales/vi/connection.js';
 import { resolveOfficeSource } from '@/shared/office-source.js';
 import { officeRequest } from '@/office/net/api.js';
 import RemotePairing from './RemotePairing';
-import { subscribeRemote, remoteState, remoteServerState } from '@/office/data/remote-browser.js';
+import { initRemoteBrowser, subscribeRemote, remoteState, remoteServerState } from '@/office/data/remote-browser.js';
+import { loadObserverFolder } from '@/shared/observer-folder-store';
 const subscribe = () => () => {};
 const selectedSource = () => resolveOfficeSource({ search: location.search, defaultSource: process.env.NEXT_PUBLIC_OFFICE_SOURCE });
 const BASE = process.env.NEXT_PUBLIC_BASE_PATH || '';
@@ -30,6 +31,15 @@ export default function ConnectionSetup({ language, publicWeb, staticBuild }: { 
     return () => { document.removeEventListener('click', click); document.removeEventListener('lioops:setup-open', show); };
   }, []);
   useEffect(() => {
+    const isHome = () => location.pathname.replace(/\/+$/, '') === BASE && !location.search && !location.hash;
+    if (!publicWeb || !initial || !isHome()) return;
+    let active = true;
+    void Promise.all([loadObserverFolder(), initRemoteBrowser()]).then(([folder]) => {
+      if (active && folder && isHome() && remoteState().status === 'idle') location.replace(`${BASE}/observe/`);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [publicWeb, initial]);
+  useEffect(() => {
     if (!open) return;
     const previous = document.activeElement as HTMLElement | null; dialog.current?.focus();
     const controller = new AbortController();
@@ -49,11 +59,15 @@ export default function ConnectionSetup({ language, publicWeb, staticBuild }: { 
     }
   }}>
     <header><Image src={`${BASE}/assets/branding/logo-wordmark-dark.svg`} alt="LioOps" width={150} height={43} unoptimized /><span>{copy.title}</span>{canClose && <button type="button" aria-label={copy.close} onClick={close}>×</button>}</header>
-    <h1 id="cs-heading">{copy.heading}</h1><p>{copy.intro}</p>
+    <h1 id="cs-heading">{copy.heading}</h1><p>{publicWeb ? copy.observeIntro : copy.intro}</p>
+    {publicWeb && <div className="cs-start">
+      <a className="cs-primary" href={`${BASE}/observe/`}>{copy.observe}</a>
+      <a className="cs-sample" href={`${BASE}/?demo`}>{copy.sample}</a>
+    </div>}
     <ol className="cs-steps">{copy.steps.map((step, i) => <li key={step}><i>{i + 1}</i><span>{step}</span></li>)}</ol>
     <section className="cs-privacy"><b>◈ {copy.local}</b><p>{copy.privacy}</p><small>{copy.provider}</small></section>
     {remoteAllowed && <RemotePairing language={language} />}
-    {local ? <div className="cs-local"><p role="status">{copy[connection as 'checking' | 'connected' | 'unavailable']}</p><button type="button" className="cs-primary" onClick={close}>{copy.resume}</button></div> : <div className="cs-install"><button type="button" className="cs-primary" disabled>{copy.download}</button><p>{copy.pending}</p><a className="cs-existing" href={`http://127.0.0.1:4310/?lang=${language === 'vi' ? 'vi' : 'en'}`}>{copy.open} ↗</a><a className="cs-sample" href={`${BASE}/?demo`}>{copy.sample}</a></div>}
+    {local ? <div className="cs-local"><p role="status">{copy[connection as 'checking' | 'connected' | 'unavailable']}</p><button type="button" className="cs-primary" onClick={close}>{copy.resume}</button></div> : <div className="cs-install"><button type="button" className="cs-primary" disabled>{copy.download}</button><p>{copy.pending}</p><a className="cs-existing" href={`http://127.0.0.1:4310/?lang=${language === 'vi' ? 'vi' : 'en'}`}>{copy.open} ↗</a>{!publicWeb && <a className="cs-sample" href={`${BASE}/?demo`}>{copy.sample}</a>}</div>}
     <p className="cs-note">{copy.note}</p>
   </div></div>}</>;
 }
